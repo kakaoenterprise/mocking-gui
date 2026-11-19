@@ -35,7 +35,7 @@ export type { Scenario } from './types/handler';
 
 /**
  * @experimental Mock server that runs outside the app under test and keeps the
- * mock state per session. Where it graduates to is open. See ADR-0009.
+ * mock state per session. Where it graduates to is open. See ADR-0016.
  */
 export { createMockServer } from './api/standalone';
 
