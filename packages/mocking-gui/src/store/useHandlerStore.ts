@@ -112,6 +112,31 @@ export const useHandlerStore = create<HandlerStoreState & HandlerStoreAction>()(
           };
         });
       },
+      updateHandlersActive: (handlerKeys: string[], active: boolean) => {
+        set(state => {
+          const { handlers, handlerConfigs, scenarios, activeScenarioId, draftScenario } = state;
+          const updatedConfigs = { ...handlerConfigs };
+          const updatedDraft = { ...draftScenario };
+
+          handlerKeys.forEach(handlerKey => {
+            updatedConfigs[handlerKey] = { ...handlerConfigs[handlerKey], active };
+            if (draftScenario[handlerKey]) {
+              updatedDraft[handlerKey] = { ...draftScenario[handlerKey], active };
+            }
+          });
+
+          return {
+            handlerConfigs: updatedConfigs,
+            activeScenarioId: computeActiveScenarioId(
+              activeScenarioId,
+              scenarios,
+              updatedConfigs,
+              handlers,
+            ),
+            draftScenario: updatedDraft,
+          };
+        });
+      },
       addScenario: (name: string, description?: string): AddScenarioResult => {
         const { draftScenario, scenarios } = get();
         if (Object.keys(draftScenario).length === 0) {
