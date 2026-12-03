@@ -24,7 +24,8 @@ export type RefinedHandlersType = Record<string, HandlerState[]>;
 
 const APIList = memo(({ search = '', isActiveOnly, methodFilter }: APIListProps) => {
   const handlers = useHandlerStore(state => state.handlers);
-  const handlerConfigs = useHandlerStore(state => state.handlerConfigs);
+  // Subscribing unconditionally regroups the list on every config change, adding a deferred render.
+  const handlerConfigs = useHandlerStore(state => (isActiveOnly ? state.handlerConfigs : null));
 
   const deferredSearch = useDeferredValue(search);
   const [displayLimit, setDisplayLimit] = useState(INITIAL_DISPLAY_LIMIT);
@@ -67,7 +68,7 @@ const APIList = memo(({ search = '', isActiveOnly, methodFilter }: APIListProps)
       if (!grouped[origin]) {
         grouped[origin] = [];
       }
-      grouped[origin].push({ ...handler });
+      grouped[origin].push(handler);
     });
 
     return grouped;
