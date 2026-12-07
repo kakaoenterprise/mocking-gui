@@ -156,6 +156,40 @@ This hides the symptom but keeps sending stale state to the server and does not 
 
 ---
 
+## A new tab starts with mocks off, or saved scenarios are gone
+
+### Symptom
+
+Handlers you enabled are off in a newly opened tab, or scenarios saved in the panel are missing after the tab was closed.
+
+### Cause & Solution
+
+The panel keeps handler settings and saved scenarios per browser tab (`sessionStorage`). A reload keeps them, but a new tab starts from the defaults, and closing a tab discards what was saved in it. Each tab can be set up differently without affecting the others.
+
+- To start every tab from a known setup, add the scenario's share code to `scenarios` in `MockingConfig`, then click **Apply** on it in the new tab.
+- To keep a scenario you saved in the panel, export it before closing the tab, or copy its share code into `config.scenarios`.
+- Duplicating a tab copies its current setup into the new tab.
+
+After upgrading from 1.0.x, the first tab that loads takes over the setup the previous version stored; tabs opened after that start from the defaults.
+
+---
+
+## Server render shows another tab's handler state
+
+### Symptom
+
+With `setupMockingServer` (Next.js, Vite SSR, …), the first paint after a reload shows mock responses that do not match the panel of that tab — typically the defaults, or the setup of another tab — and the page corrects itself once the client takes over.
+
+### Cause & Solution
+
+The server reads the panel state from the `mocking_gui_sync` cookie, and a cookie is shared by every tab of the site. It holds the state of **the tab that last wrote it**, and a tab writes it when it loads and whenever its handlers change. For example: set a handler to `Error` in tab A, open tab B (which loads with the defaults and writes them), then reload tab A — its server render uses B's defaults.
+
+- Reload the tab once more, or change any handler in it: the cookie then holds that tab's state again.
+- Work with server rendering in one tab at a time.
+- If the project does not render on the server, pass `ssrSync: false` and the cookie is not used at all.
+
+---
+
 ## Still having issues?
 
 If the above solutions didn't help, feel free to reach out through the following channels.

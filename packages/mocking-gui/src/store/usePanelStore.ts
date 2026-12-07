@@ -1,6 +1,8 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import { LOCAL_STORAGE_KEY } from '@constants/key';
+
+import { createPanelStateStorage } from './persistStorage';
 
 import type { PanelPosition, PanelSize } from '@mocking-gui-types/panel';
 
@@ -50,7 +52,9 @@ export const usePanelStore = create<PanelStoreState & PanelStoreAction>()(
       },
     }),
     {
+      // Shared by every tab (localStorage); only the access is guarded.
       name: LOCAL_STORAGE_KEY.MOCKING_GUI_PANEL,
+      storage: createJSONStorage(() => createPanelStateStorage()),
       partialize: state => ({
         apiSearchKeyword: state.apiSearchKeyword,
         apiMethodFilter: state.apiMethodFilter,

@@ -1,7 +1,7 @@
 import { handlers } from '@/mocks/handlers';
 
 /**
- * Turns the demo's handlers on for a first-time visitor.
+ * Turns the demo's handlers on for a visitor's new tab.
  *
  * WHY THIS EXISTS: `HandlerConfigOption` has no way to declare a handler active
  * by default, and the library seeds every new handler with `active: false`. That
@@ -10,11 +10,12 @@ import { handlers } from '@/mocks/handlers';
  * hit a passthrough and fail. So we pre-seed the persisted store.
  *
  * CAVEAT: this writes the library's internal persistence shape
- * (`MOCKING_GUI_HANDLERS`, a zustand `persist` envelope) and would need updating
- * if that shape changes. A public "default on" option, or a programmatic
- * `applyMockState()`, would remove the need for it entirely.
+ * (`MOCKING_GUI_HANDLERS` in sessionStorage, a zustand `persist` envelope) and
+ * would need updating if that shape changes. A public "default on" option, or a
+ * programmatic `applyMockState()`, would remove the need for it entirely.
  *
- * Returning visitors are left alone — whatever they configured wins.
+ * The panel keeps its state per tab: a reload leaves whatever the visitor
+ * configured in that tab alone, and a new tab starts from the demo defaults.
  */
 const STORAGE_KEY = 'MOCKING_GUI_HANDLERS';
 
@@ -27,6 +28,9 @@ type SeededConfig = {
 
 export const seedDefaultMockState = () => {
   try {
+    if (sessionStorage.getItem(STORAGE_KEY)) return;
+    // State an earlier library version kept in localStorage: the library takes
+    // it over into this tab on boot, so the visitor's last setup wins.
     if (localStorage.getItem(STORAGE_KEY)) return;
 
     const handlerConfigs: Record<string, SeededConfig> = {};
@@ -45,7 +49,7 @@ export const seedDefaultMockState = () => {
         : { active: false, type: null, delay: 0 };
     }
 
-    localStorage.setItem(
+    sessionStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         state: { handlerConfigs, scenarios: [], activeScenarioId: null },

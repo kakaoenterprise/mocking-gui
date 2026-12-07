@@ -18,7 +18,7 @@ import * as experimental from '../../experimental';
  *   yields the same `DefinedHandler` while keeping the registry's duplicate-name
  *   and method+url checks.
  * - `serializeScenarioCookie` stays internal because `applyScenario({ ssr: true })`
- *   is the only consumer and keeps the localStorage and cookie payloads in step.
+ *   is the only consumer and keeps the sessionStorage and cookie payloads in step.
  * - `isValidScenario` belongs to runtime scenario provisioning, not this entry.
  */
 const EXPECTED_RUNTIME_EXPORTS = [

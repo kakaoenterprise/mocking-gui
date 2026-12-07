@@ -57,6 +57,8 @@ Quickly reproduce complex states like `Login Success + Cart Items` or `Server Er
 
 Helpful for sharing critical test cases that need to be reproduced frequently.
 
+Saved scenarios, like the handler settings in the API tab, belong to the current browser tab: a reload keeps them, a new tab starts without them, and closing the tab discards them. Export a scenario, or add its share code to `config.scenarios`, to keep it. See [How Long Scenarios Are Kept](./scenario-guide#how-long-scenarios-are-kept).
+
 ## 4. Settings Tab
 
 ![Settings Tab](/setting-tab.png)
@@ -65,3 +67,5 @@ Manage panel settings.
 
 - **Position**: Set the panel's position (e.g., Bottom Left, Top Right).
 - **Size**: Adjust the panel's size (Small, Medium, Large).
+
+These settings, and the API tab's search and filters, are shared by every tab and kept across browser restarts.

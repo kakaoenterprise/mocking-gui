@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { useHandlerStore } from '@store/useHandlerStore';
 import { setSsrSyncEnabled } from '@utils/browser/cookie';
+import { ensureSessionIdentity } from '@utils/browser/session';
 import MockingGUIWorkerManager from '@utils/browser/workerManager';
 import { convertToMswHandler } from '@utils/handler/convertToMsw';
 import { decodeScenario } from '@utils/scenario';
@@ -75,6 +76,14 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     (async () => {
       await setupMockingGUIWorker();
     })();
+  }, []);
+
+  useEffect(() => {
+    // Per-tab session ID, identification only (ADR-0015). Started on mount
+    // rather than at import so SSR never opens a BroadcastChannel; idempotent,
+    // so StrictMode's second pass is a no-op. Not torn down on unmount: the ID
+    // belongs to the document, not to this component.
+    ensureSessionIdentity();
   }, []);
 
   useEffect(() => {

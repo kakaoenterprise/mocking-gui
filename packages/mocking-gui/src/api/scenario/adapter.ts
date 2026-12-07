@@ -15,7 +15,7 @@ interface InitScriptHost {
  * exposing these methods works:
  *
  * - Playwright `BrowserContext`: `addInitScript` + `addCookies`
- * - WebdriverIO v9 `browser`: `addInitScript` + `setCookies` (localStorage seeding
+ * - WebdriverIO v9 `browser`: `addInitScript` + `setCookies` (storage seeding
  *   verified; cookie seeding for `ssr: true` requires being navigated to
  *   `origin` first)
  *
@@ -39,7 +39,7 @@ export interface ApplyScenarioOptions {
   /**
    * Origin of the page the scenario applies to, e.g. `http://localhost:5173`.
    *
-   * Guards the localStorage write so an auth redirect through a third-party
+   * Guards the sessionStorage write so an auth redirect through a third-party
    * origin cannot be seeded by accident, and scopes the sync cookie. Required
    * rather than optional: a single mandatory option cannot be confused with
    * another or forgotten.
@@ -53,9 +53,13 @@ export interface ApplyScenarioOptions {
 }
 
 /**
- * Applies a `Scenario` to a test runner's browser context: seeds localStorage
+ * Applies a `Scenario` to a test runner's browser context: seeds sessionStorage
  * via `addInitScript` so it is present before app boot, and additionally sets
  * the sync cookie when `options.ssr` is set.
+ *
+ * The init script runs in every document of the context (each navigation, each
+ * new page), so every tab the test opens starts from the scenario even though
+ * sessionStorage is per tab.
  */
 export const applyScenario = async (
   context: InitScriptCapable,
@@ -70,7 +74,7 @@ export const applyScenario = async (
   await context.addInitScript(
     (arg: InitScriptArg) => {
       if (window.location.origin !== arg.origin) return;
-      window.localStorage.setItem(arg.key, arg.value);
+      window.sessionStorage.setItem(arg.key, arg.value);
     },
     { key, value, origin: options.origin },
   );

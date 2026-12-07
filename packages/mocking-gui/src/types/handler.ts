@@ -3,7 +3,7 @@ import { DelayMode, JsonBodyType, PathParams } from 'msw';
 import { HandlerConfigOption } from './config';
 
 /**
- * Handler configuration values stored in local storage
+ * Handler configuration values persisted by the handler store (per tab, in sessionStorage)
  */
 
 export enum HandlerType {

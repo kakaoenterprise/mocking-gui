@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { LOCAL_STORAGE_KEY, PERSIST_VERSION } from '../../../../constants/key';
+import { PERSIST_VERSION, SESSION_STORAGE_KEY } from '../../../../constants/key';
 import { HandlerType } from '../../../../types/handler';
 import { COOKIE_KEY, encodeSyncState } from '../../../../utils/browser/cookie';
 import { computeActiveScenarioId } from '../../../../utils/scenario';
@@ -27,7 +27,7 @@ describe('serializeScenario', () => {
     const scn = makeScenario();
     const entry = serializeScenario(scn);
 
-    expect(entry.key).toBe(LOCAL_STORAGE_KEY.MOCKING_GUI_HANDLERS);
+    expect(entry.key).toBe(SESSION_STORAGE_KEY.MOCKING_GUI_HANDLERS);
 
     const parsed = JSON.parse(entry.value) as {
       state: {
@@ -46,6 +46,19 @@ describe('serializeScenario', () => {
     expect(parsed.state.handlerConfigs).toEqual(scn.configs);
     expect(parsed.state.scenarios).toEqual([scn]);
     expect(parsed.state.activeScenarioId).toBe(scn.id);
+  });
+
+  // AC19: moving the store to sessionStorage must not change the payload. The
+  // literal is what 1.0.9 produced for this scenario, so injection code written
+  // against 1.0.x keeps working with only the storage it writes to changed.
+  it('produces byte-for-byte the 1.0.9 key and value (AC19)', () => {
+    expect(serializeScenario(makeScenario())).toEqual({
+      key: 'MOCKING_GUI_HANDLERS',
+      value:
+        '{"state":{"handlerConfigs":{"get./users":{"active":true,"type":"Manual","variant":"200-success"}},' +
+        '"scenarios":[{"id":"scn-1","name":"My Scenario","configs":{"get./users":{"active":true,"type":"Manual","variant":"200-success"}},"createdAt":"1970-01-01T00:00:00.000Z"}],' +
+        '"activeScenarioId":"scn-1"},"version":0}',
+    });
   });
 });
 

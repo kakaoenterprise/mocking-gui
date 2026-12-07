@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import { useHandlerStore } from './useHandlerStore';
 import { HandlerType } from '../types/handler';
@@ -268,5 +268,41 @@ describe('updateHandlersActive', () => {
     useHandlerStore.getState().updateHandlersActive(otherKeys, false);
 
     expect(useHandlerStore.getState().activeScenarioId).toBe(bulkScenario.id);
+  });
+});
+
+/**
+ * addScenario id generation tests (O2)
+ * Validates: saving a scenario does not depend on `crypto.randomUUID`, which
+ * only exists in secure contexts (AC16)
+ */
+
+describe('addScenario', () => {
+  beforeEach(() => {
+    useHandlerStore.setState({ scenarios: [], draftScenario: {} });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('saves with a UUID v4 id when crypto.randomUUID is unavailable (AC16)', () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: <T extends ArrayBufferView | null>(array: T): T => array,
+    });
+    useHandlerStore.getState().addToDraft('get./api/users', {
+      active: true,
+      type: HandlerType.MANUAL,
+      variant: 'Success',
+    });
+
+    const result = useHandlerStore.getState().addScenario('Insecure context');
+
+    expect(result).toEqual({ success: true });
+    const [saved] = useHandlerStore.getState().scenarios;
+    expect(saved.name).toBe('Insecure context');
+    expect(saved.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
   });
 });

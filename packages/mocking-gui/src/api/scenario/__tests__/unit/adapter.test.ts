@@ -46,17 +46,22 @@ class FakeWdioBrowser {
   }
 }
 
-/** Runs a captured init script against stubbed `window.localStorage`/`location`. */
+/**
+ * Runs a captured init script against a stubbed `window` and returns the
+ * `setItem` spies of both storages, so a test can assert which one was written.
+ */
 const runInitScript = (
   { script, arg }: { script: (arg: InitScriptArg) => void; arg: InitScriptArg },
   pageOrigin: string,
 ) => {
-  const setItem = vi.fn();
+  const sessionSetItem = vi.fn();
+  const localSetItem = vi.fn();
   const globalWithWindow = globalThis as unknown as { window?: unknown };
   const previousWindow = globalWithWindow.window;
 
   globalWithWindow.window = {
-    localStorage: { setItem },
+    sessionStorage: { setItem: sessionSetItem },
+    localStorage: { setItem: localSetItem },
     location: { origin: pageOrigin },
   };
 
@@ -66,11 +71,11 @@ const runInitScript = (
     globalWithWindow.window = previousWindow;
   }
 
-  return setItem;
+  return { sessionSetItem, localSetItem };
 };
 
 describe('applyScenario', () => {
-  it('seeds localStorage via addInitScript and skips the cookie by default', async () => {
+  it('seeds storage via addInitScript and skips the cookie by default', async () => {
     const context = new FakeContext();
 
     await applyScenario(context, scenario, { origin: ORIGIN });
@@ -94,23 +99,30 @@ describe('applyScenario', () => {
     ]);
   });
 
-  it('writes to localStorage when the page origin matches', async () => {
+  // AC19: the store is per tab now, so the seed goes to sessionStorage only.
+  it('writes to sessionStorage, not localStorage, when the page origin matches (AC19)', async () => {
     const context = new FakeContext();
     await applyScenario(context, scenario, { origin: ORIGIN });
 
     const call = context.addInitScriptCalls[0];
-    const setItem = runInitScript(call, ORIGIN);
+    const { sessionSetItem, localSetItem } = runInitScript(call, ORIGIN);
 
-    expect(setItem).toHaveBeenCalledWith(call.arg.key, call.arg.value);
+    expect(sessionSetItem).toHaveBeenCalledTimes(1);
+    expect(sessionSetItem).toHaveBeenCalledWith(call.arg.key, call.arg.value);
+    expect(localSetItem).not.toHaveBeenCalled();
   });
 
-  it('writes nothing when the page origin differs (e.g. an auth redirect)', async () => {
+  it('writes nothing when the page origin differs (e.g. an auth redirect) (AC19)', async () => {
     const context = new FakeContext();
     await applyScenario(context, scenario, { origin: ORIGIN });
 
-    const setItem = runInitScript(context.addInitScriptCalls[0], 'https://idp.example.org');
+    const { sessionSetItem, localSetItem } = runInitScript(
+      context.addInitScriptCalls[0],
+      'https://idp.example.org',
+    );
 
-    expect(setItem).not.toHaveBeenCalled();
+    expect(sessionSetItem).not.toHaveBeenCalled();
+    expect(localSetItem).not.toHaveBeenCalled();
   });
 
   it('uses setCookies when the driver exposes that instead of addCookies (WebdriverIO shape)', async () => {
