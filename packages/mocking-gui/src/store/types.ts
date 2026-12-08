@@ -65,6 +65,7 @@ export type HandlerStoreAction = {
     handlerKey: string,
     updateVariants: Partial<StoredHandlerVariants>,
   ) => void;
+  updateHandlersActive: (handlerKeys: string[], active: boolean) => void;
   /**
    * Scenario related actions
    */

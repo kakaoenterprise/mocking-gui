@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 import { useHandlerStore } from './useHandlerStore';
 import { HandlerType } from '../types/handler';
+import { getHandlerKey } from '../utils/common/keys';
 
-import type { HandlerState, Scenario } from '../types/handler';
+import type { HandlerState, Scenario, StoredHandlerVariants } from '../types/handler';
 
 /**
  * Scenario import store tests
@@ -163,5 +164,109 @@ describe('initScenarios', () => {
     useHandlerStore.getState().setupInitialState([USERS_HANDLER]);
 
     expect(useHandlerStore.getState().activeScenarioId).toBeNull();
+  });
+});
+
+const HANDLER_COUNT = 640;
+
+const bulkHandlers = Array.from({ length: HANDLER_COUNT }, (_, index) => ({
+  name: `Handler ${index}`,
+  method: 'get',
+  url: `https://api.example.com/api/v1/resource-${index}`,
+})) as unknown as HandlerState[];
+
+const bulkHandlerKeys = bulkHandlers.map(getHandlerKey);
+
+const buildConfigs = (active: boolean): Record<string, StoredHandlerVariants> =>
+  Object.fromEntries(
+    bulkHandlerKeys.map(key => [
+      key,
+      { active, type: HandlerType.SWAGGER, variant: 'ok', delay: 300 },
+    ]),
+  );
+
+const bulkScenario: Scenario = {
+  id: 'scenario-1',
+  name: 'Scenario',
+  configs: { [bulkHandlerKeys[0]]: { active: true, type: HandlerType.SWAGGER, variant: 'ok' } },
+  createdAt: '2026-12-03T00:00:00.000Z',
+};
+
+describe('updateHandlersActive', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useHandlerStore.setState({
+      handlers: bulkHandlers,
+      handlerConfigs: buildConfigs(false),
+      scenarios: [],
+      draftScenario: {},
+      activeScenarioId: null,
+    });
+  });
+
+  it('should activate every handler with a single store update', () => {
+    const listener = vi.fn();
+    const unsubscribe = useHandlerStore.subscribe(listener);
+
+    useHandlerStore.getState().updateHandlersActive(bulkHandlerKeys, true);
+    unsubscribe();
+
+    const { handlerConfigs } = useHandlerStore.getState();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(bulkHandlerKeys.every(key => handlerConfigs[key].active)).toBe(true);
+  });
+
+  it('should keep the other config fields and leave unlisted handlers untouched', () => {
+    const [firstKey, secondKey] = bulkHandlerKeys;
+
+    useHandlerStore.getState().updateHandlersActive([firstKey], true);
+
+    const { handlerConfigs } = useHandlerStore.getState();
+    expect(handlerConfigs[firstKey]).toEqual({
+      active: true,
+      type: HandlerType.SWAGGER,
+      variant: 'ok',
+      delay: 300,
+    });
+    expect(handlerConfigs[secondKey].active).toBe(false);
+  });
+
+  it('should mirror the change only into handlers already in the draft scenario', () => {
+    const [firstKey, secondKey] = bulkHandlerKeys;
+    useHandlerStore.setState({
+      handlerConfigs: buildConfigs(true),
+      draftScenario: { [firstKey]: { active: true, type: HandlerType.SWAGGER, variant: 'ok' } },
+    });
+
+    useHandlerStore.getState().updateHandlersActive(bulkHandlerKeys, false);
+
+    const { draftScenario } = useHandlerStore.getState();
+    expect(draftScenario[firstKey].active).toBe(false);
+    expect(draftScenario[secondKey]).toBeUndefined();
+  });
+
+  it('should clear the active scenario once its handlers no longer match', () => {
+    useHandlerStore.setState({
+      handlerConfigs: buildConfigs(true),
+      scenarios: [bulkScenario],
+      activeScenarioId: bulkScenario.id,
+    });
+
+    useHandlerStore.getState().updateHandlersActive(bulkHandlerKeys, false);
+
+    expect(useHandlerStore.getState().activeScenarioId).toBeNull();
+  });
+
+  it('should keep the active scenario while its handlers still match', () => {
+    const otherKeys = bulkHandlerKeys.slice(1);
+    useHandlerStore.setState({
+      handlerConfigs: buildConfigs(true),
+      scenarios: [bulkScenario],
+      activeScenarioId: bulkScenario.id,
+    });
+
+    useHandlerStore.getState().updateHandlersActive(otherKeys, false);
+
+    expect(useHandlerStore.getState().activeScenarioId).toBe(bulkScenario.id);
   });
 });

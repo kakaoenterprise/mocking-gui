@@ -17,7 +17,7 @@ import { APIGroupProps } from '.';
 const APIGroupHeader = (props: APIGroupProps) => {
   const { baseURL, apiGroups } = props;
 
-  const updateHandlerConfigs = useHandlerStore(state => state.updateHandlerConfigs);
+  const updateHandlersActive = useHandlerStore(state => state.updateHandlersActive);
 
   const activeStates = useHandlerStore(
     useShallow(state =>
@@ -36,10 +36,7 @@ const APIGroupHeader = (props: APIGroupProps) => {
 
   /** Toggle handler for all active/inactive */
   const handleChangeToggleActive = (checked: boolean) => {
-    apiGroups.forEach(handler => {
-      const handlerkey = getHandlerKey(handler);
-      updateHandlerConfigs(handlerkey, { active: checked });
-    });
+    updateHandlersActive(apiGroups.map(getHandlerKey), checked);
   };
 
   return (
