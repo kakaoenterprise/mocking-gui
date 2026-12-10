@@ -172,6 +172,8 @@ The panel keeps handler settings and saved scenarios per browser tab (`sessionSt
 
 After upgrading from 1.0.x, the first tab that loads takes over the setup the previous version stored; tabs opened after that start from the defaults.
 
+**Before upgrading from 1.0.x**, export the scenarios you saved in the panel (or add their share codes to `config.scenarios`). The saved list moves into that first tab together with the rest of the setup and is gone when the tab closes. Scenarios declared in code — `config.scenarios`, `defineScenario` — are not affected: they are read again on every load.
+
 ---
 
 ## Server render shows another tab's handler state
