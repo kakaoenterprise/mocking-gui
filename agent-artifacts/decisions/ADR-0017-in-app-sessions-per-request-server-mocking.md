@@ -1,0 +1,91 @@
+---
+version: 1.0.0
+name: 'ADR-0017: In-app mock sessions and per-request server mocking (experimental)'
+type: adr
+status: proposed
+run_id: 2026-11-30-agent-test-automation
+description: 'Install server-side mocking once and decide per request; mount the mock server inside the app; let a session answer both server rendering and browser requests so the mock state lives in one place'
+---
+
+# ADR-0017: In-app mock sessions and per-request server mocking (experimental)
+
+**Status**: Proposed
+**Date**: 2026-12-10
+**Deciders**: Project Owner (session cookie name, tab ID as session ID, single source of state: decided 2026-12-10)
+**Affected Stakeholders**: Library users who run parallel E2E tests or AI agents against one app; users of `setupMockingServer`
+**Links**: ADR-0001 · ADR-0007 · ADR-0014 · ADR-0015 · ADR-0016 · `agent-artifacts/workstreams/2026-11-30-agent-test-automation/`
+
+---
+
+## Context
+
+### Background (Why?)
+
+Three measured problems remained after ADR-0014 (per-tab handler state) and ADR-0016 (standalone mock server).
+
+1. **`setupMockingServer` is switched per request.** It replaces the handlers of one process-wide server, and the documented usage calls `listen()` and `close()` around each render. With a 20 ms wait between setup and fetch, 200 concurrent renders with two different cookies produced 0–1 correct renders; 198–199 were answered by the real backend because one render's `close()` stopped interception for the others (Next.js 16.3.5, three runs).
+2. **The standalone server splits the paths.** An agent that uses it runs a different implementation from the one a person sees through the panel, the app has to point its API base URL at another host, and there is no passthrough to the real backend.
+3. **The browser and the server hold separate copies of the state.** A change made from outside the browser has to be written to both, and the browser copy needs a completion signal before the next action.
+
+### Technical Evaluation Criteria
+
+- Overlapping renders with different states stay apart: **Critical**
+- A change made from outside the browser applies to the next request, browser and server alike, with no second copy to update: **Critical**
+- The panel path of a person is unchanged when no session is attached: High
+- No new stable API surface (ADR-0007): High
+- No app configuration change (API base URL): Medium
+
+---
+
+## Decision
+
+### Final Choice (What?)
+
+1. **`installMockingServer`** installs one catch-all handler for the life of the process. For each backend request it resolves the browser request being rendered (`context`, or the `AsyncLocalStorage` set by `withMockingContext`) and answers from that request's session, or from its `mocking_gui_sync` cookie when it has none. Outside a browser request it lets the request through.
+2. **`mountMockServer`** turns the ADR-0016 mock server into a fetch-style route handler, so the app serves the control API on its own origin.
+3. **`MockServer.respond(request, sessionId)`** answers an absolute backend URL for a session and resolves to `null` when no mock applies. A handler declared for one host does not answer another host that shares the path. An unknown session yields `404 unknown_session` rather than `null`.
+4. **The session is the single source of mock state** (owner decision). A page inside a session does not answer from its own store: the worker hands every request a handler matches to `<endpoint>/__mogu/respond`, which calls the same `respond`. No browser copy exists, so no completion signal is needed.
+5. **Names** (owner decision): cookie `mogu_session`, header `x-mogu-session`.
+6. **`createSession`** is the client for test runners and agents: create, attach the cookie, `apply`, `pick`, `log`, `waitFor`, `close`.
+7. **The mounted route answers its own origin only.** The standalone server (ADR-0016) reflects any `Origin` with credentials because it is called from the app on another origin; mounted inside the app that allowance is not needed and would let any website open in the developer's browser change responses or read the request log. `mountMockServer` rejects a browser call whose `Origin` is neither the app's (compared with the request URL, `Host` and `X-Forwarded-Host`) nor listed in `allowedOrigins`, with `403 cross_origin` and no CORS headers. Calls without `Origin` pass.
+8. **Inside a session the panel is locked.** It names the session and disables the API, Swagger and Scenario tabs, since the tab's own state answers nothing there.
+9. Everything ships from `./experimental`. Node-only parts load `node:async_hooks` through `process.getBuiltinModule` and `msw/node` through `createRequire` from the working directory, so the entry still has no Node import in its module graph.
+
+### Alternatives Considered
+
+| Option                                               | Why not                                                                                                                   |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Keep `setupMockingServer`, fix only the docs         | Removes the `close()` failure but not the shared handler set; overlapping renders with different states still collide     |
+| Standalone server only (ADR-0016)                    | Splits the human and agent paths; needs an API base URL change; no passthrough                                            |
+| Copy the session state into the browser store        | Two copies to keep in step; needs a version handshake before each next action (prototyped: works, 5.7–6.5 ms median)      |
+| Session state in files                               | Needed only for several server processes; deferred until that environment is a target                                     |
+| `AsyncLocalStorage` entered inside a React component | Did not reach child server components (0/200); the request scope has to wrap the whole request or come from the framework |
+
+---
+
+## Consequences
+
+- Positive: 200/200 concurrent renders correct for cookie state and for sessions; 6 browser contexts × 20 changes in parallel, 120/120 next requests and 24/24 reloads correct, with no browser-side step (Next.js 16.3.5 dev and start).
+- Positive: a person without a session is unaffected; the tab's panel state and the sync cookie work as in ADR-0014.
+- Negative: every mocked browser request of a page inside a session makes one same-origin round trip to the app.
+- Negative: the panel of a page inside a session does not show the session's state; it shows the tab's own state, locked, with a notice.
+- Negative: the origin check does not stop DNS rebinding (an attacker's host name resolving to the developer's machine matches its own `Host`).
+- Negative: sessions live in one process's memory and are lost on restart.
+- Negative: `msw/node` must be resolvable from the working directory, or passed in.
+
+### Policy note (ADR-0007)
+
+`MockingConfig.experimental.session` adds an optional field to a type exported from stable entries. It is tagged `@experimental` and documented as outside semver, but ADR-0007 words the rule in terms of exports from `./experimental`. Whether a tagged config field is acceptable, or the option has to move behind an experimental-only wrapper, is to be settled in the review of this ADR.
+
+---
+
+## Open Questions
+
+1. **Tab ID as session ID** (owner decision: yes; supersedes the "identification only" part of ADR-0015). Not implemented here: a person's tab creating its own session, the cookie carrying the ID instead of the state on tab return, accepting externally assigned IDs, copying the session when a tab is duplicated.
+2. **Panel and session**: showing a session's state in the panel, and writing panel changes to the session. Needs a control call that changes one handler without dropping the rules.
+3. **Session ID format**: tabs generate UUID v4, the server 12 hex characters.
+4. **Saved scenarios created in the panel**: same retention as imported ones (tab lifetime) or not.
+5. **Other frameworks and tools**: Next.js Pages Router, Vite dev-server plugin, drivers that cannot set a cookie before the first request.
+6. **Session cleanup**: no expiry yet. A browser keeps the cookie of a deleted session and gets `unknown_session` until it is cleared.
+7. **Handler edits during development**: the interceptor and the mock server hold the handler list they were installed with.
+8. **Production guard**: nothing in the library refuses to install or mount in a production build.

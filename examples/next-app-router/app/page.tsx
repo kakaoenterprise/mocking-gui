@@ -1,33 +1,15 @@
-import { setupMockingServer } from '@kakaocloud/mocking-gui/server';
-import { cookies } from 'next/headers';
-
 import { UserProfileClient } from '@/features/user/components/UserProfileClient';
 import { UserProfileServer } from '@/features/user/components/UserProfileServer';
-import { mockingConfig } from '@/mocks/config';
 
 // Fix for self-signed certificate in development
 if (process.env.NODE_ENV === 'development') {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 }
 
+// Server-side mocking is installed once in `instrumentation.ts`; nothing is set up per request.
 export default async function Home() {
-  const cookieStore = await cookies();
-  const cookieStr = cookieStore.toString();
-
-  // Setup Mocking GUI server with cookies for SSR synchronization
-  const server = await setupMockingServer({
-    ...mockingConfig,
-    cookie: cookieStr,
-  });
-
-  server?.listen();
-  let serverContent: React.ReactNode;
-  try {
-    // Ensure the MSW server remains active while rendering the RSC
-    serverContent = await UserProfileServer();
-  } finally {
-    server?.close();
-  }
+  // Render on every request: the response depends on the mock state of the browser request.
+  const serverContent = <UserProfileServer />;
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center p-8 bg-gray-50 dark:bg-zinc-900 font-mono">

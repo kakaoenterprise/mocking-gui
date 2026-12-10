@@ -12,7 +12,7 @@ The package is split into subpaths by **domain and runtime**, never by assumed u
 | `@kakaocloud/mocking-gui`              | Shared type contract (types only) | `MockingConfig`, `HandlerConfigOption`, `ReadonlyHandlerConfig`, `SwaggerSourceConfigOption`, `Scenario` |
 | `@kakaocloud/mocking-gui/browser`      | Browser runtime                   | `MockingGUIBoundary`                                                                                     |
 | `@kakaocloud/mocking-gui/server`       | Node / SSR runtime                | `setupMockingServer`                                                                                     |
-| `@kakaocloud/mocking-gui/experimental` | Pre-release features (see below)  | currently: scenario authoring & injection API                                                            |
+| `@kakaocloud/mocking-gui/experimental` | Pre-release features (see below)  | currently: scenario authoring & injection API, standalone mock server                                    |
 
 ### Experimental features
 
@@ -143,6 +143,8 @@ server.listen(); // Start intercepting requests
 server.close(); // Stop intercepting requests
 ```
 
+> **Concurrent renders.** `setupMockingServer` replaces the handlers of one server shared by the whole process, and `server.close()` stops interception for every render in flight, not only the one that called it. When two requests with different panel states are rendered at the same time, or one finishes while another is still fetching, a render can be answered with the other request's mocks or by the real backend. Call `listen()` once and do not `close()` per request; for renders that overlap (parallel tests, several agents), use [`installMockingServer`](#installmockingserver-experimental), which decides per request.
+
 #### How `cookie` synchronization works
 
 The GUI panel keeps the browser and the server in step through one cookie, `mocking_gui_sync`.
@@ -154,6 +156,152 @@ The GUI panel keeps the browser and the server in step through one cookie, `mock
 - The value uses only characters that `encodeURIComponent` leaves untouched, so cookie APIs that re-serialize values (such as Next.js `cookies().toString()`) pass it through unchanged.
 - If your project never calls `setupMockingServer`, pass `ssrSync: false` in `MockingConfig`. The cookie is then not written at all, and any `mocking_gui_sync*` cookie an earlier version left behind is removed on the next panel change.
 - Panel state is kept per browser tab, but cookies are shared by every tab of the site, so the cookie reflects **the tab that last wrote it** — including a tab that just opened with the defaults. A tab writes the cookie again when it becomes visible, but a server render can still show another tab's state (for example with two windows side by side); see [Server render shows another tab's handler state](../troubleshooting#server-render-shows-another-tab-s-handler-state).
+
+### `createMockServer` (experimental)
+
+Runs the mocks as an HTTP server outside the app under test. It reads the same `mocks` and scenarios as the worker and `setupMockingServer`, but keeps the mock state **per session**, so one server can serve several test workers, capture jobs or agents at the same time. The app carries no mock code: its API base URL points at the server.
+
+```typescript
+import { createMockServer } from '@kakaocloud/mocking-gui/experimental';
+
+const server = createMockServer({
+  mocks: registry.handlers,
+  scenarios: [listed, empty],
+  baseUrl: 'https://api.example.com', // base the handler urls were written with
+  defaultScenario: 'listed', // optional: serves requests that carry no session value
+});
+
+const { url } = await server.listen(4010); // Node.js 22.3 or later, binds 127.0.0.1 by default
+await server.close();
+
+// Without a socket: answers a web Request (unit tests, other runtimes)
+const response = await server.handle(new Request('http://mock.test/api/users'));
+```
+
+**Which session a request belongs to.** The first match wins:
+
+1. the `x-mogu-session` request header
+2. a `/s/<session id>` path prefix, for an app that can only be given a URL (a built bundle)
+3. the `mogu_session` cookie
+4. the `default` session, when `defaultScenario` is set. Without it the request gets a 400.
+
+**Control API.** Plain HTTP under `/__mogu`, so a test runner, a script and an agent all drive the server the same way.
+
+| Call                                                          | What it does                                                                                                                                              |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /__mogu/health`                                          | Counts of handlers, scenarios and sessions, and the `root` folder the server was started with                                                             |
+| `GET /__mogu/handlers`, `GET /__mogu/scenarios`               | The names the calls below accept                                                                                                                          |
+| `POST /__mogu/sessions`                                       | Creates a session from a `scenario`, from a copy of another session (`from`) or from explicit `configs`. Returns the header, cookie and URL prefix for it |
+| `GET /__mogu/sessions`, `GET` / `DELETE /__mogu/sessions/:id` | Lists the sessions, reads one session's state, removes it                                                                                                 |
+| `PUT /__mogu/sessions/:id/scenario`                           | Replaces the session's scenario and drops its picks                                                                                                       |
+| `POST` / `DELETE /__mogu/sessions/:id/picks`                  | Lays one override over the scenario, or clears all of them                                                                                                |
+| `POST /__mogu/sessions/:id/mark`                              | Labels the requests that follow with a screen name                                                                                                        |
+| `GET /__mogu/sessions/:id/log`                                | The requests the session answered: path, handler, variant, status, duration, and whether a browser or a server sent it                                    |
+| `GET /__mogu/sessions/:id/wait`                               | Responds once a handler has answered the given number of requests                                                                                         |
+
+A pick names a `handler` and one answer: `variant`, `auto: true`, an inline `response` or `fail: 'network'`. It may add `delay` (ms, also valid on its own), `after` (apply only once another handler has been requested) and `times` (stop after that many requests).
+
+```sh
+curl -X POST "$MOCK/__mogu/sessions/$SESSION/picks" -H 'content-type: application/json' \
+  -d '{ "handler": "Users", "response": { "status": 500, "body": { "code": "INTERNAL" } }, "times": 1 }'
+```
+
+- A request that no enabled mock answers gets a **501** with the reason and the nearest handler names. The server never passes a request through to a real backend, and it does not serve Swagger handlers.
+- A handler may define `respond(request, { params })`, which returns a web `Response`. A stream body is sent chunk by chunk, which is how a streaming or file response is mocked.
+- The control API has no authentication, and CORS allows any origin with credentials. Use the server for local development and tests only, and keep the loopback bind.
+
+### `installMockingServer` (experimental)
+
+Installs server-side mocking **once** for the process. Nothing is switched per request: every backend request the server sends is answered from the browser request that is being rendered — its mock session when it carries one, the panel cookie (`mocking_gui_sync`) otherwise. Renders that overlap never see each other's mocks. A request made outside any browser request (build-time render, background work) goes to the real backend.
+
+```typescript
+// instrumentation.ts (Next.js App Router) — runs once when the server starts
+export async function register() {
+  if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NODE_ENV !== 'production') {
+    const { contextFromHeaders, installMockingServer } = await import(
+      '@kakaocloud/mocking-gui/experimental'
+    );
+    const { headers } = await import('next/headers');
+
+    await installMockingServer({
+      ...mockingConfig,
+      // Which browser request is being rendered right now.
+      context: async () => contextFromHeaders(await headers()),
+    });
+  }
+}
+```
+
+- `context` tells the interceptor which browser request a backend request belongs to. `contextFromHeaders` reads the session id (`x-mogu-session` header, then `mogu_session` cookie) and the cookie string from web `Headers` or Node's `req.headers`.
+- On a Node server you run yourself (Express, a custom server), wrap the request handling instead and leave `context` out: `withMockingContext(contextFromHeaders(req.headers), () => handle(req, res))`.
+- `msw/node` is loaded from the dependencies of the working directory. Pass `setupServer` yourself when `msw` is installed somewhere else.
+- Node.js only (22.3 or later). Edge runtimes are not supported.
+
+#### Sessions inside the app
+
+Pass a mock server as `sessions` and mount it on a route of the app. Tests and agents then create **sessions** over HTTP, and each session answers both the server rendering and the browser requests of the browser attached to it. One running app can serve many of them in parallel.
+
+```typescript
+// mocks/server.ts
+import { createMockServer } from '@kakaocloud/mocking-gui/experimental';
+
+// On globalThis: Next.js bundles route handlers and server components separately.
+const store = globalThis as unknown as { __mockServer?: ReturnType<typeof createMockServer> };
+export const mockServer = (store.__mockServer ??= createMockServer({ mocks: mockingConfig.mocks }));
+
+// instrumentation.ts
+await installMockingServer({ ...mockingConfig, sessions: mockServer, context });
+
+// app/mogu/[...path]/route.ts — the control API, served by the app itself
+import { mountMockServer } from '@kakaocloud/mocking-gui/experimental';
+const route = mountMockServer(mockServer, { basePath: '/mogu' });
+export {
+  route as GET,
+  route as POST,
+  route as PUT,
+  route as PATCH,
+  route as DELETE,
+  route as HEAD,
+  route as OPTIONS,
+};
+
+// MockingConfig passed to MockingGUIBoundary
+const mockingConfig = { mocks, experimental: { session: { endpoint: '/mogu' } } };
+```
+
+With `experimental.session`, a page that carries a session hands every request a handler matches to the mounted server, so the session is the only place its mock state lives: a change applies to the next request, in the browser and on the server, without a reload. A page without a session behaves as before and uses the panel state of its tab.
+
+```typescript
+import {
+  createSession,
+  defineRegistry,
+  defineScenario,
+} from '@kakaocloud/mocking-gui/experimental';
+
+const session = await createSession(context, {
+  origin: 'http://localhost:3000',
+  scenario: paymentFailed, // built with defineScenario, or the id of a registered one
+});
+
+await page.goto('/checkout'); // server render and browser requests use the session
+await session.pick('Pay', 'Success'); // applies from the next request on
+await session.pick('Pay', { variant: 'Error', times: 1 });
+const { entries } = await session.log(); // what the session answered, server and browser
+await session.close();
+```
+
+| What                          | How                                                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Attach a browser              | `createSession(context, …)` writes the `mogu_session` cookie (Playwright `addCookies`, WebdriverIO `setCookies`)                          |
+| One session per tab           | `createSession(null, …)`, then send `session.header` yourself, e.g. `page.setExtraHTTPHeaders`                                            |
+| No browser automation library | Call the control API directly: `POST /mogu/__mogu/sessions`, `POST …/sessions/:id/picks`, `GET …/log`                                     |
+| Unknown or deleted session    | A request a handler matches is answered with `404 unknown_session`, not by the real backend, so a stale id cannot pass a test by accident |
+
+The mounted route answers browser calls from the app's own origin only. A page on another origin (another website open in the same browser, or another port of the same machine) gets `403 cross_origin`; callers that send no `Origin`, such as a test runner or server code, are not affected. To let another origin in, list it: `mountMockServer(mockServer, { basePath: '/mogu', allowedOrigins: ['http://localhost:3001'] })`.
+
+Inside a session the panel shows the session id and locks the API, Swagger and Scenario tabs: the page's responses come from the session, so the tab's own handler state is not in use.
+
+Limits: sessions are kept in the memory of one server process; the panel of a page inside a session does not show the session's state yet; keep the route and the interceptor out of production builds, since anyone who can reach the route can change what the app receives.
 
 ## Types
 
@@ -176,7 +324,9 @@ interface HandlerConfigOption {
   /**
    * (Auto Mode) Function to dynamically generate a response based on request info (params, request, etc.)
    */
-  responseVariantsFn?: (info: HttpResolverInfo) => HandlerResponseVariant;
+  responseVariantsFn?: (
+    info: HttpResolverInfo,
+  ) => HandlerResponseVariant | Promise<HandlerResponseVariant>;
 
   /** Default delay time (ms) */
   delay?: number;

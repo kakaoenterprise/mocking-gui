@@ -14,4 +14,7 @@ export const mockingConfig: MockingConfig = {
       serverUrl: BASE_ENDPOINT,
     },
   ],
+  // A page that carries a mock session (set by a test runner or an agent) is
+  // answered by that session on the app's mock server, mounted at /mogu.
+  experimental: { session: { endpoint: '/mogu' } },
 };

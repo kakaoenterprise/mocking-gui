@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHandlerStore } from '@store/useHandlerStore';
 import { setSsrSyncEnabled, syncStateToCookie } from '@utils/browser/cookie';
 import { ensureSessionIdentity } from '@utils/browser/session';
+import { createSessionForwardHandlers, probeSession } from '@utils/browser/sessionForward';
 import MockingGUIWorkerManager from '@utils/browser/workerManager';
 import { convertToMswHandler } from '@utils/handler/convertToMsw';
 import { decodeScenario } from '@utils/scenario';
@@ -21,13 +22,19 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     onDemandHandlers = [],
     scenarios: scenarioCodes = [],
     ssrSync = true,
+    experimental,
   } = config;
+  const sessionEndpoint = experimental?.session?.endpoint;
   // Set synchronously so the store subscription sees it before any update.
   setSsrSyncEnabled(ssrSync);
   const [isWorkerReady, setIsWorkerReady] = useState(false);
   const [isHandlersReady, setIsHandlersReady] = useState(false);
   const handlersReadyRef = useRef(false);
   const [isMockingReady, setIsMockingReady] = useState(false);
+  // `undefined` until the app's mock server has been asked; `null` when this page has no session.
+  const [mockSessionId, setMockSessionId] = useState<string | null | undefined>(
+    sessionEndpoint ? undefined : null,
+  );
   const [worker, setWorker] = useState<Worker | null>(null);
   const [error, setError] = useState<Error | null>(null);
 
@@ -144,9 +151,31 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   ]);
 
   useEffect(() => {
-    if (isWorkerReady && isHandlersReady && worker) {
+    if (!sessionEndpoint) {
+      setMockSessionId(null);
+      return;
+    }
+    let cancelled = false;
+    // Asked once per mount: a session is attached before the page loads (a cookie
+    // or a header set by the automation tool), so it does not change afterwards.
+    probeSession(sessionEndpoint).then(id => {
+      if (!cancelled) setMockSessionId(id);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionEndpoint]);
+
+  useEffect(() => {
+    // Children render only after the handlers are in place, so the answer of the
+    // session probe has to be known first: otherwise the first requests of a page
+    // inside a session would be answered from the tab's own panel state.
+    if (isWorkerReady && isHandlersReady && worker && mockSessionId !== undefined) {
       try {
-        const convertedMswHandlers = convertToMswHandler(storeHandlers, handlerConfigs);
+        const convertedMswHandlers =
+          mockSessionId !== null && sessionEndpoint
+            ? createSessionForwardHandlers(storeHandlers, sessionEndpoint)
+            : convertToMswHandler(storeHandlers, handlerConfigs);
         // Merge mocking-gui handlers with on-demand (e.g. GraphQL) handlers
         worker.resetHandlers(...convertedMswHandlers, ...onDemandHandlers);
         setIsMockingReady(true);
@@ -155,12 +184,23 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
         throw error;
       }
     }
-  }, [handlerConfigs, isWorkerReady, worker, storeHandlers, isHandlersReady, onDemandHandlers]);
+  }, [
+    handlerConfigs,
+    isWorkerReady,
+    worker,
+    storeHandlers,
+    isHandlersReady,
+    onDemandHandlers,
+    mockSessionId,
+    sessionEndpoint,
+  ]);
 
   return {
     isReady: isMockingReady,
     isWorkerReady,
     isHandlersReady,
+    /** Session this page runs inside, or `null`. The panel's own state is not used there. */
+    sessionId: mockSessionId ?? null,
     error,
   };
 };
