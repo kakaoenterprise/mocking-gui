@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+import MockingGUIPanel from './MockingGUIPanel';
+import { useHandlerStore } from '../store/useHandlerStore';
+import { createMemoryStorage } from '../test/memoryStorage';
+
+import type { Root } from 'react-dom/client';
+
+/**
+ * Panel inside a mock session.
+ * Validates: a page that runs inside a session is answered by the session, not by
+ * the tab's handler state, so the panel names the session and locks the tabs that
+ * edit that state; outside a session nothing changes.
+ */
+
+let root: Root | null = null;
+let container: HTMLDivElement;
+
+const render = async (sessionId?: string | null) => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(<MockingGUIPanel onClosePanel={() => undefined} sessionId={sessionId} />);
+  });
+};
+
+beforeAll(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+beforeEach(() => {
+  Object.defineProperty(window, 'sessionStorage', {
+    configurable: true,
+    value: createMemoryStorage().storage,
+  });
+  useHandlerStore.setState({
+    handlers: [
+      {
+        name: 'Get Users',
+        url: '/api/users',
+        method: 'get',
+        responseVariants: [{ name: 'Success', status: 200, body: [] }],
+      },
+    ],
+  });
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  container.remove();
+});
+
+describe('MockingGUIPanel inside a session', () => {
+  it('names the session and locks the handler controls', async () => {
+    await render('a1b2c3d4e5f6');
+
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('a1b2c3d4e5f6');
+    const lock = container.querySelector<HTMLFieldSetElement>('fieldset[data-session-locked]');
+    expect(lock?.disabled).toBe(true);
+    const controls = lock?.querySelectorAll('button, input, select, textarea') ?? [];
+    expect(controls.length).toBeGreaterThan(0);
+    controls.forEach(control => expect(control.matches(':disabled')).toBe(true));
+  });
+
+  it('leaves the panel editable outside a session', async () => {
+    await render(null);
+
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(container.querySelector('fieldset[data-session-locked]')).toBeNull();
+    const controls = container.querySelectorAll('fieldset button, fieldset input');
+    expect(controls.length).toBeGreaterThan(0);
+    controls.forEach(control => expect(control.matches(':disabled')).toBe(false));
+  });
+});

@@ -89,6 +89,22 @@ export type MockingConfig = {
    * `mocking_gui_sync*` cookie left by an earlier version is removed.
    */
   ssrSync?: boolean;
+  /**
+   * @experimental Outside semver guarantees; may change or move in a minor release.
+   */
+  experimental?: {
+    /**
+     * Lets a mock session answer the requests of this page. `endpoint` is the path
+     * the app serves its mock server at (`mountMockServer`), e.g. `/mogu`.
+     *
+     * When the page carries a session (the `mogu_session` cookie or the
+     * `x-mogu-session` header), every request a handler matches is answered by
+     * that session on the server, the same one that answers server rendering. The
+     * panel state of the tab is then not used for answering. Without a session
+     * the page behaves as usual.
+     */
+    session?: { endpoint: string };
+  };
 };
 
 export type MockingServerConfig = {
@@ -98,7 +114,7 @@ export type MockingServerConfig = {
    */
 
   cookie?: string | null;
-} & Omit<MockingConfig, 'method' | 'url' | 'name' | 'ssrSync'>;
+} & Omit<MockingConfig, 'method' | 'url' | 'name' | 'ssrSync' | 'experimental'>;
 
 /** Handler Config Options */
 export interface HandlerConfigOption {

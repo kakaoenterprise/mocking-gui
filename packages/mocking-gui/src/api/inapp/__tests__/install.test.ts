@@ -1,0 +1,314 @@
+// @vitest-environment node
+import http from 'node:http';
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+
+import { HandlerType } from '../../../types/handler';
+import { encodeSyncState } from '../../../utils/browser/cookie';
+import { getHandlerKey } from '../../../utils/common/keys';
+import { createMockServer } from '../../standalone';
+import { contextFromHeaders, currentMockingContext, withMockingContext } from '../context';
+import { installMockingServer } from '../install';
+
+import type { HandlerConfigOption } from '../../../types/config';
+import type { HandlerState, Scenario, StoredHandlerVariants } from '../../../types/handler';
+import type { InstalledMockingServer } from '../install';
+import type { AddressInfo } from 'node:net';
+
+/**
+ * The interceptor is installed once and decides per request. These tests run a
+ * real backend on a local port so that "not mocked" is observable as the
+ * backend's own answer.
+ */
+
+let backend: http.Server;
+let BACKEND = '';
+let userHandler: HandlerConfigOption;
+let installed: InstalledMockingServer | null = null;
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const cookieFor = (variant: string): string => {
+  const configs: Record<string, StoredHandlerVariants> = {
+    [getHandlerKey(userHandler)]: { active: true, type: HandlerType.MANUAL, variant, delay: 0 },
+  };
+  const value = encodeSyncState(configs, [userHandler] as HandlerState[]);
+  return `other=1; mocking_gui_sync=${value}`;
+};
+
+const scenarioOf = (id: string, variant: string): Scenario => ({
+  id,
+  name: id,
+  createdAt: '1970-01-01T00:00:00.000Z',
+  configs: {
+    [getHandlerKey(userHandler)]: { active: true, type: HandlerType.MANUAL, variant, delay: 0 },
+  },
+});
+
+const fetchUser = async () => {
+  const response = await fetch(`${BACKEND}/user/1`);
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+};
+
+beforeAll(async () => {
+  backend = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ source: 'real' }));
+  });
+  await new Promise<void>(resolve => backend.listen(0, '127.0.0.1', resolve));
+  BACKEND = `http://127.0.0.1:${(backend.address() as AddressInfo).port}/api`;
+  userHandler = {
+    name: 'Get User',
+    url: `${BACKEND}/user/:id`,
+    method: 'get',
+    responseVariants: [
+      { name: 'Success', status: 200, body: { source: 'mock', variant: 'Success' } },
+      { name: 'Error', status: 400, body: { source: 'mock', variant: 'Error' } },
+    ],
+  };
+});
+
+afterAll(async () => {
+  await new Promise(resolve => backend.close(resolve));
+});
+
+afterEach(() => {
+  installed?.close();
+  installed = null;
+});
+
+describe('installMockingServer — panel cookie state', () => {
+  it('answers from the cookie of the browser request being rendered', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+
+    expect(result).toEqual({ status: 400, body: { source: 'mock', variant: 'Error' } });
+  });
+
+  it('keeps concurrent requests with different cookies apart', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    const results = await Promise.all(
+      Array.from({ length: 100 }, (_, index) => {
+        const variant = index % 2 ? 'Error' : 'Success';
+        return withMockingContext({ cookie: cookieFor(variant) }, async () => {
+          await sleep(Math.random() * 10);
+          return { expected: variant, ...(await fetchUser()) };
+        });
+      }),
+    );
+
+    expect(results.filter(result => result.body.variant === result.expected)).toHaveLength(100);
+  });
+
+  it('lets the request through when the cookie turns no handler on', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    const result = await withMockingContext({ cookie: 'other=1' }, fetchUser);
+
+    expect(result.body).toEqual({ source: 'real' });
+  });
+
+  it('lets a request made outside any browser request through', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    expect((await fetchUser()).body).toEqual({ source: 'real' });
+  });
+
+  it('uses the context resolver when one is given, and survives a throwing resolver', async () => {
+    let cookie: string | null = cookieFor('Success');
+    installed = await installMockingServer({
+      mocks: [userHandler],
+      context: () => {
+        if (cookie === null) throw new Error('outside a request scope');
+        return { cookie };
+      },
+    });
+
+    expect((await fetchUser()).body).toEqual({ source: 'mock', variant: 'Success' });
+    cookie = null;
+    expect((await fetchUser()).body).toEqual({ source: 'real' });
+  });
+
+  it('a second call replaces the options of the running installation', async () => {
+    installed = await installMockingServer({ mocks: [] });
+    const again = await installMockingServer({ mocks: [userHandler] });
+
+    expect(again).toBe(installed);
+    const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+    expect(result.body).toEqual({ source: 'mock', variant: 'Error' });
+  });
+
+  it('stops intercepting after close()', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+    installed.close();
+    installed = null;
+
+    const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+    expect(result.body).toEqual({ source: 'real' });
+  });
+});
+
+describe('installMockingServer — sessions', () => {
+  const createSessions = () =>
+    createMockServer({
+      mocks: [userHandler],
+      scenarios: [scenarioOf('ok', 'Success'), scenarioOf('fail', 'Error')],
+    });
+
+  const createSession = async (
+    sessions: ReturnType<typeof createSessions>,
+    scenario: string,
+  ): Promise<string> => {
+    const response = await sessions.handle(
+      new Request('http://mogu.test/__mogu/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ scenario }),
+      }),
+    );
+    return ((await response.json()) as { id: string }).id;
+  };
+
+  it('answers from the session and ignores the cookie state', async () => {
+    const sessions = createSessions();
+    const id = await createSession(sessions, 'fail');
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const result = await withMockingContext(
+      { sessionId: id, cookie: cookieFor('Success') },
+      fetchUser,
+    );
+
+    expect(result).toEqual({ status: 400, body: { source: 'mock', variant: 'Error' } });
+  });
+
+  it('keeps concurrent requests of different sessions apart', async () => {
+    const sessions = createSessions();
+    const ids = {
+      Success: await createSession(sessions, 'ok'),
+      Error: await createSession(sessions, 'fail'),
+    };
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const results = await Promise.all(
+      Array.from({ length: 100 }, (_, index) => {
+        const expected = index % 2 ? 'Error' : 'Success';
+        return withMockingContext({ sessionId: ids[expected] }, async () => {
+          await sleep(Math.random() * 10);
+          return { expected, ...(await fetchUser()) };
+        });
+      }),
+    );
+
+    expect(results.filter(result => result.body.variant === result.expected)).toHaveLength(100);
+  });
+
+  it('applies a change of one session to its next request only', async () => {
+    const sessions = createSessions();
+    const a = await createSession(sessions, 'ok');
+    const b = await createSession(sessions, 'ok');
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    await sessions.handle(
+      new Request(`http://mogu.test/__mogu/sessions/${a}/scenario`, {
+        method: 'PUT',
+        body: JSON.stringify({ scenario: 'fail' }),
+      }),
+    );
+
+    expect((await withMockingContext({ sessionId: a }, fetchUser)).body.variant).toBe('Error');
+    expect((await withMockingContext({ sessionId: b }, fetchUser)).body.variant).toBe('Success');
+  });
+
+  it('answers with an error, not the real backend, when the session does not exist', async () => {
+    installed = await installMockingServer({ mocks: [userHandler], sessions: createSessions() });
+
+    const result = await withMockingContext({ sessionId: 'gone' }, fetchUser);
+
+    expect(result.status).toBe(404);
+    expect(result.body.error).toBe('unknown_session');
+  });
+
+  it('lets a request no handler matches through, even with an unknown session', async () => {
+    installed = await installMockingServer({ mocks: [userHandler], sessions: createSessions() });
+
+    const response = await withMockingContext({ sessionId: 'gone' }, () =>
+      fetch(`${BACKEND}/other`),
+    );
+
+    expect(await response.json()).toEqual({ source: 'real' });
+  });
+
+  it('lets the request through when the session has the handler off', async () => {
+    const sessions = createSessions();
+    const response = await sessions.handle(
+      new Request('http://mogu.test/__mogu/sessions', { method: 'POST', body: '{}' }),
+    );
+    const { id } = (await response.json()) as { id: string };
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    expect((await withMockingContext({ sessionId: id }, fetchUser)).body).toEqual({
+      source: 'real',
+    });
+  });
+
+  it('answers node:http requests the same way', async () => {
+    const sessions = createSessions();
+    const id = await createSession(sessions, 'fail');
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const body = await withMockingContext(
+      { sessionId: id },
+      () =>
+        new Promise<string>((resolve, reject) => {
+          http
+            .get(`${BACKEND}/user/1`, response => {
+              let data = '';
+              response.on('data', chunk => (data += chunk));
+              response.on('end', () => resolve(data));
+            })
+            .on('error', reject);
+        }),
+    );
+
+    expect(JSON.parse(body)).toEqual({ source: 'mock', variant: 'Error' });
+  });
+});
+
+describe('request context', () => {
+  it('reads the session id from the header before the cookie', () => {
+    const headers = new Headers({
+      cookie: 'mogu_session=fromCookie',
+      'x-mogu-session': 'fromHeader',
+    });
+    expect(contextFromHeaders(headers)).toEqual({
+      cookie: 'mogu_session=fromCookie',
+      sessionId: 'fromHeader',
+    });
+  });
+
+  it('reads the session id from the cookie, also from Node request headers', () => {
+    expect(contextFromHeaders({ cookie: 'a=1; mogu_session=s1' })).toEqual({
+      cookie: 'a=1; mogu_session=s1',
+      sessionId: 's1',
+    });
+  });
+
+  it('has no session id when neither carries one', () => {
+    expect(contextFromHeaders(new Headers({ cookie: 'a=1' }))).toEqual({
+      cookie: 'a=1',
+      sessionId: null,
+    });
+    expect(contextFromHeaders(new Headers())).toEqual({ cookie: null, sessionId: null });
+  });
+
+  it('is only visible inside withMockingContext', async () => {
+    expect(currentMockingContext()).toBeNull();
+    await withMockingContext({ sessionId: 's1' }, async () => {
+      await sleep(1);
+      expect(currentMockingContext()).toEqual({ sessionId: 's1' });
+    });
+    expect(currentMockingContext()).toBeNull();
+  });
+});

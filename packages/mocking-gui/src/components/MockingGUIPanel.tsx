@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { PropsWithChildren, useState } from 'react';
 
 import { X } from 'lucide-react';
 import ApiSection from '@components/features/api-section';
@@ -18,9 +18,26 @@ import { usePanelStore } from '@store/usePanelStore';
 
 type MockingGUIPanelProps = {
   onClosePanel: () => void;
+  /** Session this page runs inside. Its requests are answered by the session, not by this panel. */
+  sessionId?: string | null;
 };
 
-const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
+/**
+ * Inside a session the tab's own handler state answers nothing, so the tabs that
+ * edit it are locked rather than left to change values that have no effect.
+ */
+const SessionLock = ({ locked, children }: PropsWithChildren<{ locked: boolean }>) => (
+  <fieldset
+    disabled={locked}
+    className={locked ? 'contents opacity-60' : 'contents'}
+    data-session-locked={locked ? '' : undefined}
+  >
+    {children}
+  </fieldset>
+);
+
+const MockingGUIPanel = ({ onClosePanel, sessionId = null }: MockingGUIPanelProps) => {
+  const isLocked = sessionId !== null;
   const [activeTab, setActiveTab] = useState<string>(PanelTab.API);
   const panelSize = usePanelStore(state => state.panelSize);
   const panelPosition = usePanelStore(state => state.panelPosition);
@@ -61,22 +78,37 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
             </Button>
           </div>
         </div>
+        {isLocked && (
+          <p
+            role="status"
+            className="mx-6 mb-2 shrink-0 rounded-md border bg-muted px-3 py-2 text-xs text-muted-foreground"
+          >
+            This page runs inside mock session <code>{sessionId}</code>. Its responses come from
+            that session, so the handler state shown here is not in use and cannot be edited.
+          </p>
+        )}
         <CardContent className="flex-1 overflow-auto">
           <TabsContent value={PanelTab.API}>
-            <ApiSection />
+            <SessionLock locked={isLocked}>
+              <ApiSection />
+            </SessionLock>
           </TabsContent>
           <TabsContent value={PanelTab.SWAGGER}>
-            <SwaggerSection />
+            <SessionLock locked={isLocked}>
+              <SwaggerSection />
+            </SessionLock>
           </TabsContent>
           <TabsContent value={PanelTab.SCENARIO}>
-            <ScenarioSection />
+            <SessionLock locked={isLocked}>
+              <ScenarioSection />
+            </SessionLock>
           </TabsContent>
           <TabsContent value={PanelTab.SETTING}>
             <SettingSection />
           </TabsContent>
         </CardContent>
       </Tabs>
-      <ScenarioDraftBar onTabChange={handleTabChange} />
+      {!isLocked && <ScenarioDraftBar onTabChange={handleTabChange} />}
     </Card>
   );
 };

@@ -37,7 +37,7 @@ export type { Scenario } from './types/handler';
  * @experimental Mock server that runs outside the app under test and keeps the
  * mock state per session. Where it graduates to is open. See ADR-0016.
  */
-export { createMockServer } from './api/standalone';
+export { createMockServer, mountMockServer } from './api/standalone';
 
 /** @experimental */
 export type {
@@ -46,7 +46,43 @@ export type {
   MockServer,
   MockServerAddress,
   MockServerOptions,
+  MountOptions,
   PickBody,
   RespondInfo,
   StandaloneHandler,
 } from './api/standalone';
+
+/**
+ * @experimental Server-side mocking that is installed once and answers each backend
+ * request from the browser request being rendered: its mock session when it has
+ * one, the panel cookie otherwise. Node only. See ADR-0017.
+ */
+export {
+  contextFromHeaders,
+  currentMockingContext,
+  installMockingServer,
+  withMockingContext,
+} from './api/inapp';
+
+/** @experimental */
+export type {
+  InstalledMockingServer,
+  InstallMockingServerOptions,
+  MockingContextResolver,
+  MockingRequestContext,
+} from './api/inapp';
+
+/**
+ * @experimental Client of the mock server for test runners and agents: creates a
+ * session, attaches a browser to it and changes it while the app runs.
+ */
+export { createSession, MockSessionError } from './api/session';
+
+/** @experimental */
+export type {
+  CookieCapable,
+  CreateSessionOptions,
+  MockSession,
+  PickOptions,
+  SessionLog,
+} from './api/session';

@@ -14,6 +14,19 @@ export const DEFAULT_SESSION_ID = 'default';
 export const CONTROL_PREFIX = '/__mogu';
 
 /**
+ * `<control>/respond`: answers a request the browser was about to send to the
+ * backend, for the session of the calling page. The original url travels in
+ * `FORWARD_URL_HEADER`; method, headers and body are those of the original.
+ */
+export const FORWARD_PATH = `${CONTROL_PREFIX}/respond`;
+export const FORWARD_URL_HEADER = 'x-mogu-url';
+/** Set on the `respond` answer when no mock applies and the browser should send the request itself. */
+export const FORWARD_PASSTHROUGH_HEADER = 'x-mogu-passthrough';
+
+/** `<control>/whoami`: the session the calling page belongs to, by header or cookie. */
+export const WHOAMI_PATH = `${CONTROL_PREFIX}/whoami`;
+
+/**
  * `/s/<session id>/...`: the session id carried in the url. An app that cannot
  * add a header (a built bundle) gets `<server>/s/<id>` as its API url. The
  * prefix is cut off before the path is matched, so `/s/` is reserved.
@@ -75,6 +88,14 @@ export interface MockServerAddress {
 export interface MockServer {
   /** Handles one request without a socket. Use it in unit tests or to mount the server on another runtime. */
   handle(request: Request): Promise<Response>;
+  /**
+   * Answers a request the app itself is sending to its backend (an absolute backend
+   * url), on behalf of a session. Resolves to `null` when no active handler answers
+   * it, so the caller can let the request through. When a handler matches but the
+   * session does not exist, the answer is the `unknown_session` error rather than
+   * `null`: a stale session id must not silently fall back to the real backend.
+   */
+  respond(request: Request, sessionId: string): Promise<Response | null>;
   listen(port?: number, host?: string): Promise<MockServerAddress>;
   close(): Promise<void>;
 }

@@ -159,8 +159,23 @@ export const createControlApi = ({
     if (action === 'scenario') {
       if (method !== 'PUT') throw methodNotAllowed(method);
       const body = await readJsonObject(request);
-      rejectUnknownFields(body, ['scenario']);
-      sessions.applyScenario(session, requiredString(body, 'scenario'));
+      rejectUnknownFields(body, ['scenario', 'configs', 'name']);
+      if (body.configs !== undefined) {
+        // A scenario written out by the caller (e.g. one built with `defineScenario`),
+        // for servers that were not started with it.
+        if (body.scenario !== undefined) {
+          throw new ControlError(
+            400,
+            'invalid_body',
+            'Give either "scenario" or "configs", not both.',
+          );
+        }
+        session.configs = parseConfigs(body.configs, matcher);
+        session.scenario = optionalString(body, 'name') ?? null;
+        session.rules = [];
+      } else {
+        sessions.applyScenario(session, requiredString(body, 'scenario'));
+      }
       return json({ id: session.id, scenario: session.scenario });
     }
 

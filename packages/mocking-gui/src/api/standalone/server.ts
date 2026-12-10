@@ -8,9 +8,13 @@ import { appendLog, armAfter, createSessionStore, decide, releaseWaiters } from 
 import {
   CONTROL_PREFIX,
   DEFAULT_SESSION_ID,
+  FORWARD_PASSTHROUGH_HEADER,
+  FORWARD_PATH,
+  FORWARD_URL_HEADER,
   SESSION_COOKIE,
   SESSION_HEADER,
   SESSION_PATH_PATTERN,
+  WHOAMI_PATH,
 } from './types';
 
 import type { HandlerEntry, HandlerMatch } from './matcher';
@@ -221,8 +225,13 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     };
   };
 
-  const handleMock = async (request: Request, url: URL): Promise<Response> => {
-    const { session, pathname } = resolveSession(request, url);
+  /** Answers one mock request for a session and records it in the session log. */
+  const runMock = async (
+    session: Session,
+    request: Request,
+    url: URL,
+    pathname: string,
+  ): Promise<Outcome> => {
     const startedAt = performance.now();
     const at = new Date().toISOString();
     const screen = session.lastScreen;
@@ -252,7 +261,99 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
       origin: originOf(request),
       screen,
     });
-    return response;
+    return outcome;
+  };
+
+  const handleMock = async (request: Request, url: URL): Promise<Response> => {
+    const { session, pathname } = resolveSession(request, url);
+    return (await runMock(session, request, url, pathname)).response;
+  };
+
+  const base =
+    options.baseUrl && options.baseUrl !== '*' ? options.baseUrl.replace(/\/+$/, '') : '';
+
+  /** Path of an app request as the matcher sees it: the request url without `baseUrl` or its origin. */
+  const appPathname = (url: URL): string => {
+    const href = `${url.origin}${url.pathname}`;
+    if (base && (href === base || href.startsWith(`${base}/`))) {
+      return href.slice(base.length) || '/';
+    }
+    return url.pathname;
+  };
+
+  /** A handler declared for another host must not answer a request that only shares its path. */
+  const servesUrl = (entry: HandlerEntry, url: URL): boolean => {
+    if (entry.runBase === '' || entry.runBase === '*' || entry.runBase.includes('*')) return true;
+    const href = `${url.origin}${url.pathname}`;
+    return href === entry.runBase || href.startsWith(`${entry.runBase}/`);
+  };
+
+  const respond = async (request: Request, sessionId: string): Promise<Response | null> => {
+    const url = new URL(request.url);
+    const pathname = appPathname(url);
+    const match = matcher.match(request.method, pathname);
+    if (!match || !servesUrl(match.entry, url)) return null;
+
+    try {
+      const outcome = await runMock(sessions.require(sessionId), request, url, pathname);
+      return outcome.source === 'unhandled' ? null : outcome.response;
+    } catch (error) {
+      return error instanceof ControlError
+        ? errorJson(error.status, error.code, error.message, error.extra)
+        : errorJson(500, 'internal_error', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  /** Session id a request carries in its header or cookie, without a path prefix. */
+  const carriedSessionId = (request: Request): string | null =>
+    request.headers.get(SESSION_HEADER) ||
+    readCookie(request.headers.get('cookie'), SESSION_COOKIE) ||
+    null;
+
+  /** `GET <control>/whoami`: lets a page find out whether it runs inside a session. */
+  const whoami = (request: Request): Response => {
+    const id = carriedSessionId(request);
+    return json({ id, known: id !== null && sessions.get(id) !== null });
+  };
+
+  /** `<control>/respond`: answers a browser request on behalf of the page's session. */
+  const forward = async (request: Request): Promise<Response> => {
+    const target = request.headers.get(FORWARD_URL_HEADER);
+    if (!target || !URL.canParse(target)) {
+      throw new ControlError(
+        400,
+        'invalid_request',
+        `"${FORWARD_URL_HEADER}" must carry the absolute url of the original request.`,
+      );
+    }
+    const id = carriedSessionId(request);
+    if (!id) {
+      throw new ControlError(
+        400,
+        'session_required',
+        `Send the session id in the "${SESSION_HEADER}" header or the "${SESSION_COOKIE}" cookie.`,
+      );
+    }
+
+    const headers = new Headers(request.headers);
+    headers.delete(FORWARD_URL_HEADER);
+    const original = new Request(target, {
+      method: request.method,
+      headers,
+      body: await readBody(request),
+    });
+
+    const answered = await respond(original, id);
+    return (
+      answered ??
+      new Response(null, { status: 204, headers: { [FORWARD_PASSTHROUGH_HEADER]: '1' } })
+    );
+  };
+
+  const handleControl = (request: Request, url: URL): Response | Promise<Response> => {
+    if (url.pathname === WHOAMI_PATH && request.method === 'GET') return whoami(request);
+    if (url.pathname === FORWARD_PATH) return forward(request);
+    return control.handle(request, url);
   };
 
   const handle = async (request: Request): Promise<Response> => {
@@ -262,7 +363,7 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     let response: Response;
     try {
       response = isControlPath(url.pathname)
-        ? await control.handle(request, url)
+        ? await handleControl(request, url)
         : await handleMock(request, url);
     } catch (error) {
       response =
@@ -281,6 +382,7 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
 
   return {
     handle,
+    respond,
 
     async listen(port = 0, host = '127.0.0.1') {
       if (nodeServer) throw new Error('[MockingGUI] The mock server is already listening.');
