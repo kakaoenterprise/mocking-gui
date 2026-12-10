@@ -1,4 +1,4 @@
-import { LOCAL_STORAGE_KEY, PERSIST_VERSION } from '../../constants/key';
+import { PERSIST_VERSION, SESSION_STORAGE_KEY } from '../../constants/key';
 import { COOKIE_KEY, encodeSyncState } from '../../utils/browser/cookie';
 
 import type { Scenario } from '../../types/handler';
@@ -27,7 +27,7 @@ import type { Scenario } from '../../types/handler';
  * Do not snapshot the envelope into a file; snapshot the `Scenario` instead.
  */
 
-/** A single localStorage-shaped key/value pair produced for test injection. */
+/** A single Web Storage key/value pair produced for test injection. */
 export interface ScenarioStateEntry {
   key: string;
   value: string;
@@ -35,9 +35,16 @@ export interface ScenarioStateEntry {
 
 /**
  * Serializes a `Scenario` into the same envelope shape zustand's `persist`
- * middleware writes to `localStorage` (`LOCAL_STORAGE_KEY.MOCKING_GUI_HANDLERS`),
+ * middleware writes to `sessionStorage` (`SESSION_STORAGE_KEY.MOCKING_GUI_HANDLERS`),
  * so it can be injected before app boot (e.g. Playwright `addInitScript`,
- * Cypress `localStorage` seeding) to deterministically activate a scenario.
+ * Cypress `onBeforeLoad` → `win.sessionStorage.setItem`) to deterministically
+ * activate a scenario.
+ *
+ * The output is unchanged from 1.0.x, when the store lived in localStorage.
+ * A pair still written to localStorage is taken over by the first boot of a new
+ * session (the legacy migration, ADR-0014), but a second localStorage write in
+ * the same tab is ignored because the session value wins — write it to
+ * sessionStorage.
  */
 export const serializeScenario = (scenario: Scenario): ScenarioStateEntry => {
   const value = JSON.stringify({
@@ -50,7 +57,7 @@ export const serializeScenario = (scenario: Scenario): ScenarioStateEntry => {
   });
 
   return {
-    key: LOCAL_STORAGE_KEY.MOCKING_GUI_HANDLERS,
+    key: SESSION_STORAGE_KEY.MOCKING_GUI_HANDLERS,
     value,
   };
 };
@@ -64,7 +71,7 @@ export const serializeScenario = (scenario: Scenario): ScenarioStateEntry => {
  */
 /**
  * Internal: used by `applyScenario({ ssr: true })`. Not part of the public
- * entry point — a consumer needing the cookie needs the localStorage seed too,
+ * entry point — a consumer needing the cookie needs the sessionStorage seed too,
  * and `applyScenario` is what keeps the two in step.
  */
 export const serializeScenarioCookie = (scenario: Scenario): { name: string; value: string } => ({

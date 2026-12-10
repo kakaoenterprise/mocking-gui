@@ -69,10 +69,13 @@ export type MockingConfig = {
    * Scenario codes to seed the panel with — the same base64 strings the share
    * button produces and the import box accepts.
    *
-   * Seeding merges with whatever is already persisted: a code whose scenario id
-   * is already saved is left untouched, so a visitor's own edits survive a
-   * reload. Seeding never activates a scenario either — which one is active is
-   * read from the persisted state, so the panel stays in charge of that.
+   * Seeding merges with whatever the tab has persisted: a code whose scenario
+   * id is already saved is left untouched, so a visitor's own edits survive a
+   * reload of that tab. Panel state is kept per tab (sessionStorage), so every
+   * new tab is seeded again from this list — add scenarios here to keep them
+   * beyond the tab they were saved in. Seeding never activates a scenario
+   * either — which one is active is read from the persisted state, so the panel
+   * stays in charge of that.
    *
    * An unreadable code is reported and skipped; the rest still load.
    */

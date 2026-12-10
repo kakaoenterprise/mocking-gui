@@ -1,0 +1,55 @@
+version: 1.0.0
+
+# ── Run Metadata ────────────────────────────────────────
+run_id: 2026-11-16-openapi-codegen
+workflow: harness-dev-pipeline
+size: full
+feature_name: OpenAPI Codegen (2.0.0)
+description: Replace runtime Swagger loading with a sources JSON + `codegen` CLI that writes standard handler files, and remove the `swagger` option and the Swagger panel tab (ships in 2.0.0, no compatibility path)
+created_at: 2026-11-16T00:00:00+09:00
+created_by: mei.yo
+
+# ── Status Pointer (state machine) ───────────────────────
+current_phase: 1
+status: awaiting_approval
+
+# ── Assigned Agents ───────────────────────────────────────
+agent_assigned:
+  phase_1: product-planner, system-architect
+  phase_2: frontend-engineer
+  phase_3: testing-specialist
+  phase_4: release-manager
+
+# ── Decision Pointers (ADR bodies live in agent-artifacts/decisions/) ─
+# Proposed; final choices follow C1–C7 in executions/phase1-analysis.md §7.
+decisions:
+  - ADR-0009-openapi-codegen-replaces-runtime-swagger
+  - ADR-0010-generated-handler-base-url
+  - ADR-0011-handler-provenance-and-duplicate-precedence
+  - ADR-0012-sync-cookie-after-swagger-removal # amends ADR-0008 (Accepted)
+  - ADR-0013-codegen-cli-packaging
+
+# ── Related Runs ──────────────────────────────────────────
+# 2026-11-16-v2-architecture-redesign — this run implements that run's Q3 (OpenAPI handling) ahead of the other
+# v2 milestones; release target is 2.0.0. v2 M6 switches the emitter to `defineHandler` and reuses the sources JSON.
+
+# ── Risks (optional) ──────────────────────────────────────
+risks:
+  - name: 'R1 — BREAKING commits on main trigger an automatic 2.0.0 release before v2 is complete'
+    severity: high
+    mitigation: 'Branch release/1.x from v1.0.9 before merging; publish main only as 2.0.0-alpha.N; final 2.0.0 with v2 M6'
+  - name: 'R2 — specs behind browser-only SSO cookies cannot be fetched by the Node CLI'
+    severity: medium
+    mitigation: 'Per-source headers with ${ENV} substitution (--env-file), local file input'
+  - name: 'R4 — very large specs produce multi-MB constants and may leak into production bundles'
+    severity: medium
+    mitigation: 'Warn above 1 MB per source; document dev-only import of mocks; per-tag split as follow-up'
+  - name: 'R5 — external-file $ref in multi-file specs is not resolved (body becomes null)'
+    severity: medium
+    mitigation: 'Warn; document bundling the spec into one file first'
+  - name: 'R6 — codegen overwrites or deletes user files under `out`'
+    severity: medium
+    mitigation: 'Only touch files carrying the @generated marker; restrict `out` to inside cwd'
+  - name: 'R7 — `npx mocking-gui` without a local install may run an unrelated unscoped npm package'
+    severity: medium
+    mitigation: 'Docs use npm scripts or `npx @kakaocloud/mocking-gui codegen` only'

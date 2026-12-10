@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useHandlerStore } from '@store/useHandlerStore';
-import { setSsrSyncEnabled } from '@utils/browser/cookie';
+import { setSsrSyncEnabled, syncStateToCookie } from '@utils/browser/cookie';
+import { ensureSessionIdentity } from '@utils/browser/session';
 import MockingGUIWorkerManager from '@utils/browser/workerManager';
 import { convertToMswHandler } from '@utils/handler/convertToMsw';
 import { decodeScenario } from '@utils/scenario';
@@ -25,6 +26,7 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   setSsrSyncEnabled(ssrSync);
   const [isWorkerReady, setIsWorkerReady] = useState(false);
   const [isHandlersReady, setIsHandlersReady] = useState(false);
+  const handlersReadyRef = useRef(false);
   const [isMockingReady, setIsMockingReady] = useState(false);
   const [worker, setWorker] = useState<Worker | null>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -78,13 +80,30 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   }, []);
 
   useEffect(() => {
+    // Per-tab session ID, identification only (ADR-0015). Started on mount
+    // rather than at import so SSR never opens a BroadcastChannel; idempotent,
+    // so StrictMode's second pass is a no-op. Not torn down on unmount: the ID
+    // belongs to the document, not to this component.
+    ensureSessionIdentity();
+  }, []);
+
+  useEffect(() => {
     const handleVisibilityChange = () => {
       // Backgrounded tabs can have their Service Worker idle-terminated by the
       // browser, which silently drops mocking until a reload. Re-run the
       // MOCK_ACTIVATE handshake as soon as the tab is visible again instead.
-      if (document.visibilityState === 'visible') {
-        MockingGUIWorkerManager.reactivate();
-      }
+      if (document.visibilityState !== 'visible') return;
+      MockingGUIWorkerManager.reactivate();
+
+      // Handler state is per tab (sessionStorage) but the SSR sync cookie is
+      // shared by every tab, so another tab may have overwritten it while this
+      // one was in the background. Write this tab's state back as soon as it is
+      // visible again, so a reload renders on the server with the state its
+      // panel shows. Skipped until the handlers are set up: before that the
+      // store only holds what was persisted. A no-op with `ssrSync: false`.
+      if (!handlersReadyRef.current) return;
+      const { handlerConfigs: configs, handlers } = useHandlerStore.getState();
+      syncStateToCookie(configs, handlers);
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -113,6 +132,7 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     // Initialize with merged Handler State when Swagger handler is ready
     const configuredHandlers = mergeHandlersWithSwagger(memoizedMocks, swaggerHandlers);
     setupInitialState(configuredHandlers);
+    handlersReadyRef.current = true;
     setIsHandlersReady(true);
   }, [
     memoizedMocks,

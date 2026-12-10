@@ -42,5 +42,5 @@ agent-artifacts/
 
 ## 📜 History
 
-- `workstreams/2026-07-01-ssr-state-sync/`: After migrating from the pre-v5 (`projects/`) structure, the artifacts were rewritten on 2026-07-03 based on the harness-dev-pipeline I/O contract — one execution log per phase (`executions/phase{1..4}-*.md`), `reports/` containing `integrity-report.md` + `release-briefing.md`, and four key decisions promoted to `decisions/ADR-0001~0004`. Since there was no approval record at the time, there is no `approvals/` (do not create one retroactively).
+- `archive/2026-07/2026-07-01-ssr-state-sync/` (moved from `workstreams/` on 2026-11-30, content unchanged): After migrating from the pre-v5 (`projects/`) structure, the artifacts were rewritten on 2026-07-03 based on the harness-dev-pipeline I/O contract — one execution log per phase (`executions/phase{1..4}-*.md`), `reports/` containing `integrity-report.md` + `release-briefing.md`, and four key decisions promoted to `decisions/ADR-0001~0004`. Since there was no approval record at the time, there is no `approvals/` (do not create one retroactively).
 - Past one-off analysis reports are preserved in `archive/2026-07/`. The structure-redesign process documents and the old-generation (5-phase) templates were reflected in the final spec and deleted on 2026-07-03 (rationale is in the git history).

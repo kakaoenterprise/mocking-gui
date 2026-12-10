@@ -44,8 +44,8 @@ export const determineHandlerType = (
 };
 
 /**
- * When there is no handler configuration stored in local storage
- * @example When it is a newly added handler / When localStorage is initialized
+ * When there is no persisted configuration for the handler
+ * @example When it is a newly added handler / When a new tab starts with empty sessionStorage
  * Returns the object used as the default value
  */
 export const initialStoredHandlerVariants = (handler: HandlerState): StoredHandlerVariants => {

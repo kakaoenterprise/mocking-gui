@@ -1,0 +1,37 @@
+version: 1.0.0
+
+# ── Run Metadata ────────────────────────────────────────
+run_id: 2026-11-16-v2-architecture-redesign
+workflow: harness-dev-pipeline
+size: full
+feature_name: Mocking GUI v2 Architecture
+description: Rebuild the engine as a headless core with browser/node/test adapters and a single control protocol shared by the GUI, E2E fixtures, CLI/MCP and AI agents
+created_at: 2026-11-16T00:00:00+09:00
+created_by: mei.yo
+
+# ── Status Pointer (state machine) ───────────────────────
+current_phase: 1
+status: awaiting_approval
+
+# ── Assigned Agents ───────────────────────────────────────
+agent_assigned:
+  phase_1: product-planner, system-architect
+  phase_2: frontend-engineer
+  phase_3: testing-specialist
+  phase_4: release-manager
+
+# ── Decision Pointers (ADR bodies live in agent-artifacts/decisions/) ─
+# ADRs are drafted after the Q1–Q5 decisions in executions/phase1-analysis.md §7 are made.
+decisions: []
+
+# ── Risks (optional) ──────────────────────────────────────
+risks:
+  - name: 'R1 — MSW resolver cannot read next/headers during RSC render'
+    severity: high
+    mitigation: 'Spike before M4; fall back to middleware header injection + AsyncLocalStorage'
+  - name: 'R2 — in-memory SessionStore split across dev-server processes'
+    severity: medium
+    mitigation: 'File-backed store option; inline cookie-token fallback (ADR-0008 format)'
+  - name: 'R3 — control route / window bridge leaking into production bundles'
+    severity: medium
+    mitigation: 'Separate subpath, NODE_ENV guard + explicit enable flag, CI bundle check'

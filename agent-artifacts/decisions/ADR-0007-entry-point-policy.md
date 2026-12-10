@@ -30,7 +30,8 @@ PR #18 shipped a scenario authoring and injection API (`defineHandlers`, `define
    would break alpha users without any prior signal.
 2. **Is `./testing` the right home?** The five functions are not test-only. The authoring
    functions produce the same `Scenario`/handler types the GUI consumes at runtime;
-   `serializeScenario` is a pure localStorage encoder usable from Cypress, Storybook, or a
+   `serializeScenario` is a pure storage-entry encoder (the entry goes into `sessionStorage`
+   since ADR-0014; it was `localStorage` in 1.0.x) usable from Cypress, Storybook, or a
    dev-server preset URL; `applyScenario` targets any browser-automation driver exposing
    an init-script hook (Playwright, WebdriverIO v9 via WebDriver BiDi preload scripts), which
    are also used for screenshot/PDF generation outside test suites.

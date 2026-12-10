@@ -13,7 +13,7 @@ description: 'Decision to select HTTP Cookie as the SSR state synchronization st
 **Date**: 2026-07-01  
 **Deciders**: Product Planner, System Architect  
 **Affected Stakeholders**: Frontend Engineer, Testing Specialist, Library Users  
-**Links**: `agent-artifacts/workstreams/2026-07-01-ssr-state-sync/spec.md`, `executions/phase1-analysis.md`
+**Links**: `agent-artifacts/archive/2026-07/2026-07-01-ssr-state-sync/spec.md`, `executions/phase1-analysis.md`
 
 ---
 
@@ -140,7 +140,7 @@ In the overall evaluation, Cookie scored the highest at 18/20 (Query 10, localSt
 
 ## References
 
-- `agent-artifacts/workstreams/2026-07-01-ssr-state-sync/spec.md` §2
+- `agent-artifacts/archive/2026-07/2026-07-01-ssr-state-sync/spec.md` §2
 - `executions/phase1-analysis.md` (comparison of 5 alternatives, overall 18/20)
 - RFC 6265: HTTP State Management Mechanism
 

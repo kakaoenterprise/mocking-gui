@@ -20,7 +20,7 @@ An internal engineering pipeline responsible for the completeness and architectu
 Every run of `/harness-dev-pipeline` creates one dated folder under `agent-artifacts/workstreams/`, and nothing is written outside it while the run is in progress:
 
 ```text
-agent-artifacts/workstreams/2026-07-01-ssr-state-sync/
+agent-artifacts/workstreams/{date}-{slug}/
 ├── manifest.yaml            # current phase / status — the run's state machine
 ├── spec.md                  # Phase 1 deliverable: the draft feature spec
 ├── approvals/

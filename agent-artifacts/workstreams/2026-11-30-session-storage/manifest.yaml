@@ -1,0 +1,59 @@
+version: 1.0.0
+
+# ── Run Metadata ────────────────────────────────────────
+run_id: 2026-11-30-session-storage
+workflow: harness-dev-pipeline
+size: full
+feature_name: Per-tab handler state (sessionStorage) and session ID
+description: Move the handler store persist (`MOCKING_GUI_HANDLERS`) from localStorage to sessionStorage with a one-time legacy migration, and give each tab a session ID with duplicate-tab detection (identification only; the SSR sync cookie is unchanged)
+created_at: 2026-11-30T00:00:00+09:00
+created_by: mei.yo
+
+# ── Status Pointer (state machine) ───────────────────────
+current_phase: 3
+status: in_progress
+
+# ── Assigned Agents ───────────────────────────────────────
+agent_assigned:
+  phase_1: product-planner, system-architect
+  phase_2: frontend-engineer
+  phase_3: testing-specialist
+  phase_4: release-manager
+
+# ── Decision Pointers (ADR bodies live in agent-artifacts/decisions/) ─
+# Proposed; open items O1–O5 in executions/phase1-analysis.md §7.
+decisions:
+  - ADR-0014-handler-store-session-storage
+  - ADR-0015-per-tab-session-id
+
+# ── Related Runs ──────────────────────────────────────────
+# 2026-11-16-openapi-codegen — its AC8 (a 1.x localStorage fixture with `type: 'Swagger'` boots without error)
+#   must keep passing through this run's legacy migration path; its R1 (release/1.x branch before BREAKING
+#   commits land on main) decides where this change ships.
+# 2026-11-16-v2-architecture-redesign — D-6 `mocking_sid`: this run's session ID (UUID v4, cookie-safe) is a value
+#   v2 can carry without conversion. No dependency on v2. Its diagnosis D9 (tabs overwrite each other) is resolved
+#   here by isolation rather than sync.
+
+# ── Risks (optional) ──────────────────────────────────────
+risks:
+  - name: 'R1 — scenarios saved in the panel are lost when the tab closes'
+    severity: medium
+    mitigation: 'Docs + one-line Scenario tab hint (O4); Export / Share code → `config.scenarios` keeps them'
+  - name: 'R2 — SSR first paint reflects another tab more often (a new tab boots with defaults and rewrites the shared cookie)'
+    severity: medium
+    mitigation: 'A tab rewrites the cookie with its own state when it becomes visible again (PR #52 review, 2026-12-10); the remaining case (cookie written by another tab while this one stays visible) is documented with a workaround; per-session SSR is v2 D-6'
+  - name: 'R3 — Node 25+ defines a process-wide globalThis.sessionStorage; a bare reference would share state across SSR requests and tests'
+    severity: medium
+    mitigation: 'Resolve only window.sessionStorage behind a typeof-window guard (ADR-0014); AC11'
+  - name: 'R4 — BroadcastChannel opened during SSR keeps the Node event loop alive'
+    severity: low
+    mitigation: 'Session identity starts in the boundary mount effect, never at import (ADR-0015); AC18'
+  - name: 'R5 — test harnesses that still seed localStorage behave differently on a second seed in the same session'
+    severity: low
+    mitigation: 'Legacy consume-on-read keeps the first boot working; docs switch examples to sessionStorage'
+  - name: 'R6 — ships while main may already carry 2.0.0 BREAKING commits (openapi-codegen R1)'
+    severity: medium
+    mitigation: 'Phase 4 release-manager decides the branch; recommendation is a 1.x minor with a behavior-change notice'
+  - name: 'R7 — duplicate-ID detection gaps (no BroadcastChannel, frozen or discarded original tab)'
+    severity: low
+    mitigation: 'Identification only, nothing depends on uniqueness yet; documented as eventual uniqueness (L4)'

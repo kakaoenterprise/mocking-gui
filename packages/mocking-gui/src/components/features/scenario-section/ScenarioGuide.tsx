@@ -9,6 +9,10 @@ const ScenarioGuide = () => {
           In Saved Scenarios, use Apply to activate handlers, Share and Import to add external code.
         </li>
       </ol>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Saved scenarios last for this tab. Export them or add them to <code>config.scenarios</code>{' '}
+        to keep them.
+      </p>
     </section>
   );
 };

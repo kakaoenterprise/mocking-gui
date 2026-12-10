@@ -1,9 +1,10 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { LOCAL_STORAGE_KEY, PERSIST_VERSION } from '@constants/key';
+import { PERSIST_VERSION, SESSION_STORAGE_KEY } from '@constants/key';
 import { SwaggerSourceConfigOption } from '@mocking-gui-types/config';
 import { syncStateToCookie } from '@utils/browser/cookie';
+import { createId } from '@utils/common/id';
 import { getHandlerKey } from '@utils/common/keys';
 import { initialStoredHandlerVariants, validateAndUpdateStoredConfig } from '@utils/handler/core';
 import {
@@ -12,6 +13,8 @@ import {
   isDuplicateScenarioConfig,
   selectImportableScenarios,
 } from '@utils/scenario';
+
+import { createHandlerStateStorage } from './persistStorage';
 
 import type {
   AddScenarioResult,
@@ -154,7 +157,7 @@ export const useHandlerStore = create<HandlerStoreState & HandlerStoreAction>()(
         }
 
         const newScenario: Scenario = {
-          id: crypto.randomUUID(),
+          id: createId(),
           name,
           description,
           configs: { ...draftScenario },
@@ -261,7 +264,10 @@ export const useHandlerStore = create<HandlerStoreState & HandlerStoreAction>()(
       },
     }),
     {
-      name: LOCAL_STORAGE_KEY.MOCKING_GUI_HANDLERS,
+      // Per tab (sessionStorage), with a one-time takeover of the 1.0.x
+      // localStorage value. Hydration stays synchronous. ADR-0014.
+      name: SESSION_STORAGE_KEY.MOCKING_GUI_HANDLERS,
+      storage: createJSONStorage(() => createHandlerStateStorage()),
       version: PERSIST_VERSION,
       partialize: state => ({
         handlerConfigs: state.handlerConfigs,

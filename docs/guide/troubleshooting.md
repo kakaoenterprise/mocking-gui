@@ -156,6 +156,44 @@ This hides the symptom but keeps sending stale state to the server and does not 
 
 ---
 
+## A new tab starts with mocks off, or saved scenarios are gone
+
+### Symptom
+
+Handlers you enabled are off in a newly opened tab, or scenarios saved in the panel are missing after the tab was closed.
+
+### Cause & Solution
+
+The panel keeps handler settings and saved scenarios per browser tab (`sessionStorage`). A reload keeps them, but a new tab starts from the defaults, and closing a tab discards what was saved in it. Each tab can be set up differently without affecting the others.
+
+- To start every tab from a known setup, add the scenario's share code to `scenarios` in `MockingConfig`, then click **Apply** on it in the new tab.
+- To keep a scenario you saved in the panel, export it before closing the tab, or copy its share code into `config.scenarios`.
+- Duplicating a tab copies its current setup into the new tab.
+
+After upgrading from 1.0.x, the first tab that loads takes over the setup the previous version stored; tabs opened after that start from the defaults.
+
+---
+
+## Server render shows another tab's handler state
+
+### Symptom
+
+With `setupMockingServer` (Next.js, Vite SSR, …), the server-rendered part of a page shows responses that do not match the panel of that tab after a reload — typically the defaults, or the setup of another tab.
+
+Only data the browser fetches follows the tab's panel again once the client code has loaded. What the server rendered is not fetched again: Server Component output and server-fetched props keep the values from that render until the next navigation or reload, so one page can show real responses in its server-rendered parts and mock responses in its client-fetched parts.
+
+### Cause & Solution
+
+The server reads the panel state from the `mocking_gui_sync` cookie, and a cookie is shared by every tab of the site. It holds the state of **the tab that last wrote it**. A tab writes it when it loads, whenever its handlers change, and each time it becomes the visible tab again.
+
+Switching back to a tab therefore restores that tab's state in the cookie, and reloading the tab you are looking at renders with its own setup. The mismatch remains when the cookie was written by another tab while this one stayed visible — two windows side by side, for example: set a handler to `Error` in window A, load window B next to it (it starts from the defaults and writes them), then reload window A without switching away from it — its server render uses B's defaults.
+
+- Reload the tab once more, or change any handler in it: the cookie then holds that tab's state again.
+- Work with server rendering in one tab at a time.
+- If the project does not render on the server, pass `ssrSync: false` and the cookie is not used at all.
+
+---
+
 ## Still having issues?
 
 If the above solutions didn't help, feel free to reach out through the following channels.

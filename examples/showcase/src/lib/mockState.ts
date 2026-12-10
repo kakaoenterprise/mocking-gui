@@ -1,5 +1,6 @@
 /**
- * Readers for the panel's persisted state.
+ * Readers for the panel's persisted state — this tab's sessionStorage, where
+ * the library keeps handler state per tab.
  *
  * The library exposes no API for asking "is this handler on?", so the zustand
  * envelope is read directly — the same coupling `seedDefaults` documents. It is
@@ -25,7 +26,7 @@ export const handlerKey = (method: string, url: string) => `${method}.${url}`;
 
 export const readMockState = (): PersistedState => {
   try {
-    const raw = localStorage.getItem(MOCK_STATE_STORAGE_KEY);
+    const raw = sessionStorage.getItem(MOCK_STATE_STORAGE_KEY);
     if (!raw) return {};
 
     const state = JSON.parse(raw)?.state;

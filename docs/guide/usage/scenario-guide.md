@@ -36,6 +36,25 @@ hand. A scenario is that combination, saved and shareable as one code.
 - **Import File**: Upload a JSON file in the 'Import' section to register multiple scenarios at once.
 - **Direct JSON Input (Share)**: Click the share button on an individual scenario card to copy its JSON data. Paste this data into the Textarea in the 'Import' section to register it instantly.
 
+## How Long Scenarios Are Kept
+
+Handler settings and saved scenarios belong to the browser tab (they are kept in `sessionStorage`):
+
+- A reload, or navigating within the tab, keeps them.
+- A new tab starts from the defaults. A duplicated tab starts with a copy and changes independently from then on.
+- Closing the tab discards the scenarios saved in it.
+
+To keep a scenario beyond its tab, export it, or add its share code to `scenarios` in `MockingConfig` — those are seeded into every new tab:
+
+```ts
+export const mockConfig = {
+  mocks: handlers,
+  scenarios: ['<code from the share button>'],
+};
+```
+
+Panel layout and filters (Settings tab, search) are stored once for the site and kept across browser restarts. A tab picks them up when it loads, so a change made in another tab shows after a reload.
+
 ## Programmatic Scenarios & Test Injection (experimental)
 
 > Exported from `@kakaocloud/mocking-gui/experimental`. See [Entry Points](./api-guide#entry-points) for the stability policy.
@@ -95,13 +114,15 @@ test('renders users', async ({ context, page }) => {
 });
 ```
 
-`ssr: true` also writes the sync cookie so a server-rendered first paint sees the same scenario. WebdriverIO v9 drivers are accepted (`addInitScript` + `setCookies`), and localStorage seeding works before navigation, but its `setCookies` scopes cookies to the current page, so call `applyScenario` with `ssr: true` only after navigating to `origin`.
+`applyScenario` seeds `sessionStorage` from an init script, which runs in every page the context opens, so each tab of the test starts from the scenario. `ssr: true` also writes the sync cookie so a server-rendered first paint sees the same scenario. WebdriverIO v9 drivers are accepted (`addInitScript` + `setCookies`), and storage seeding works before navigation, but its `setCookies` scopes cookies to the current page, so call `applyScenario` with `ssr: true` only after navigating to `origin`.
 
-**Cypress, Storybook, or anything running inside the page**: use `serializeScenario` and write the pair to `localStorage` yourself.
+**Cypress, Storybook, or anything running inside the page**: use `serializeScenario` and write the pair to `sessionStorage` yourself.
 
 ```ts
 import { serializeScenario } from '@kakaocloud/mocking-gui/experimental';
 
 const { key, value } = serializeScenario(happy);
-cy.visit('/', { onBeforeLoad: win => win.localStorage.setItem(key, value) });
+cy.visit('/', { onBeforeLoad: win => win.sessionStorage.setItem(key, value) });
 ```
+
+> Up to 1.0.x the panel kept this state in `localStorage`, and `serializeScenario` returns the same key and value as before. A pair still written to `localStorage` is picked up only by the first boot of a tab whose `sessionStorage` is empty (and then removed from `localStorage`); later writes in the same tab are ignored. Write to `sessionStorage` instead.
