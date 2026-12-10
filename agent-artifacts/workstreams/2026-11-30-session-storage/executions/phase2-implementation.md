@@ -211,5 +211,3 @@ ADR 수준의 설계 결정은 없으므로 신규 ADR은 작성하지 않았다
 - ADR-0007:33, `agent-artifacts/specs/entry-point-policy.md:39`, `.agents` 지식 베이스(Phase 1 §4.3) 갱신.
 - ADR-0014·0015 상태(Proposed) 확정.
 - openapi-codegen run에 공용 fixture(`src/test/fixtures/legacyHandlerState.ts`)와 AC8 범위(localStorage legacy·sessionStorage 양쪽) 전달.
-
-EOD

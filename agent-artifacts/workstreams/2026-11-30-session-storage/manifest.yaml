@@ -41,7 +41,7 @@ risks:
     mitigation: 'Docs + one-line Scenario tab hint (O4); Export / Share code → `config.scenarios` keeps them'
   - name: 'R2 — SSR first paint reflects another tab more often (a new tab boots with defaults and rewrites the shared cookie)'
     severity: medium
-    mitigation: 'Documented known limitation L1 with workaround; per-session SSR is v2 D-6; visibility re-sync is a follow-up candidate'
+    mitigation: 'A tab rewrites the cookie with its own state when it becomes visible again (PR #52 review, 2026-12-10); the remaining case (cookie written by another tab while this one stays visible) is documented with a workaround; per-session SSR is v2 D-6'
   - name: 'R3 — Node 25+ defines a process-wide globalThis.sessionStorage; a bare reference would share state across SSR requests and tests'
     severity: medium
     mitigation: 'Resolve only window.sessionStorage behind a typeof-window guard (ADR-0014); AC11'

@@ -58,8 +58,8 @@ handler store(`src/store/useHandlerStore.ts:33-34,238-246`)는 zustand `persist`
 
 **handler store는 가드된 sessionStorage 어댑터(`createHandlerStateStorage`)를 `createJSONStorage`로 감싸 사용하고, 어댑터의 `getItem`이 sessionStorage가 빈 경우에만 1.0.x localStorage 값을 변환 없이 옮긴다.**
 
-1. **저장소 확인** (`src/store/webStorage.ts`, `resolveWebStorage(kind)`): `typeof window === 'undefined'`이면 `null`. `window[kind]` 접근을 try/catch로 감싸 SecurityError면 `null`. 맨 전역 `sessionStorage`·`localStorage`는 참조하지 않는다.
-2. **어댑터 동작** (`createHandlerStateStorage()`, zustand `StateStorage`):
+1. **저장소 확인** (`src/utils/browser/webStorage.ts`, `resolveWebStorage(kind)`): `typeof window === 'undefined'`이면 `null`. `window[kind]` 접근을 try/catch로 감싸 SecurityError면 `null`. 맨 전역 `sessionStorage`·`localStorage`는 참조하지 않는다.
+2. **어댑터 동작** (`src/store/persistStorage.ts`, `createHandlerStateStorage()`, zustand `StateStorage`):
    - `getItem(name)`: sessionStorage 값이 있으면 반환, 없으면 legacy 이관 결과를 반환.
    - `setItem(name, value)`: 실패를 잡고 문서당 1회 `console.warn('[MockingGUI] sessionStorage is unavailable; panel state will not survive a reload.')`. 예외를 던지지 않는다.
    - `removeItem(name)`: sessionStorage에서만 삭제.
@@ -163,7 +163,7 @@ handler store(`src/store/useHandlerStore.ts:33-34,238-246`)는 zustand `persist`
 - **ADR-0001** (Accepted, 쿠키 기반 SSR 저장소): SSR 전달 수단은 쿠키 그대로이며 대체하지 않는다. ADR-0001 대안 B(Web Storage 기각)는 SSR 전달 수단에 대한 판단이고, 이 ADR은 클라이언트 영속 매체만 바꾼다. ADR-0001이 암묵 전제로 한 "브라우저당 상태 1벌"이 탭별로 바뀌는 영향은 spec §7 L1에 제약으로 기록한다.
 - **ADR-0002** (Accepted, 즉시 동기화): 변경 없음. 다중 탭에서는 마지막 기록이 이긴다.
 - **ADR-0004** (Accepted, 환경별 오류 처리): 개발 모드 fail-fast는 동기화(쿠키) 경로에 적용된다. Web Storage 가용성은 환경 조건이라 throw하면 패널이 멈추므로 경고 1회로 처리한다. silent failure 금지 원칙은 경고로 충족한다.
-- **ADR-0007** (Proposed, entry 정책): `applyScenario` 매체 변경은 `./experimental` 정책 범위 안이다. ADR-0007:33의 "pure localStorage encoder" 문구는 Phase 4에서 갱신한다.
+- **ADR-0007** (Proposed, entry 정책): `applyScenario` 매체 변경은 `./experimental` 정책 범위 안이다. ADR-0007:33의 "pure localStorage encoder" 문구는 PR #52 리뷰 대응(2026-12-10)에서 "pure storage-entry encoder"로 갱신했다.
 - **ADR-0008** (Accepted)·**ADR-0012** (Proposed): 쿠키 형식 변경 없음.
 - **ADR-0015**: 세션 ID가 같은 `resolveWebStorage('sessionStorage')`를 사용한다.
 
@@ -173,17 +173,17 @@ handler store(`src/store/useHandlerStore.ts:33-34,238-246`)는 zustand `persist`
 
 ### Design Considerations
 
-- 신규: `src/store/webStorage.ts`(`resolveWebStorage`, `createHandlerStateStorage`). 수정: `src/constants/key.ts`, `src/store/useHandlerStore.ts`(`name`·`storage`), `src/store/usePanelStore.ts`(상수 import), `src/api/scenario/serialize.ts`·`adapter.ts`.
+- 신규: `src/utils/browser/webStorage.ts`(`resolveWebStorage`와 가드된 읽기·쓰기·삭제 함수), `src/store/persistStorage.ts`(`createHandlerStateStorage`, `createPanelStateStorage`). 수정: `src/constants/key.ts`, `src/store/useHandlerStore.ts`(`name`·`storage`), `src/store/usePanelStore.ts`(상수 import), `src/api/scenario/serialize.ts`·`adapter.ts`.
 - 경고 플래그는 어댑터 인스턴스(문서) 단위다.
 - legacy 키 삭제는 sessionStorage 쓰기 성공 뒤에만 한다(데이터 유실 방지).
 - 1.x 동안 consume-on-read 경로를 유지하고, 2.0.0 유지 여부는 openapi-codegen run(AC8)·v2와 함께 정한다(O5).
 
 ### Testing Approach
 
-- `webStorage.test.ts`(`// @vitest-environment jsdom`): spec AC1·AC2·AC5–AC8·AC10.
-- store hydrate 테스트: legacy fixture(`type: 'Swagger'` 포함) 이관·기동(AC9), 시나리오 시드 호환(AC20).
-- node 환경 테스트: `globalThis.sessionStorage` spy를 두고 store import·action에서 호출 0회(AC11).
-- `adapter.test.ts`: sessionStorage stub, origin 일치·불일치(AC19). `serialize.test.ts`: 1.0.9 출력 고정값 비교(AC19).
+- `src/utils/browser/webStorage.test.ts`, `src/store/persistStorage.test.ts`(`// @vitest-environment jsdom`): spec AC1·AC2·AC5–AC8·AC10.
+- store hydrate 테스트(`src/store/useHandlerStore.storage.test.ts`): legacy fixture(`type: 'Swagger'` 포함) 이관·기동(AC9), 시나리오 시드 호환(AC20).
+- node 환경 테스트(`src/store/serverEnvironment.test.ts`): `globalThis.sessionStorage` spy를 두고 store import·action에서 호출 0회(AC11).
+- `src/api/scenario/__tests__/unit/adapter.test.ts`: sessionStorage stub, origin 일치·불일치(AC19). `serialize.test.ts`: 1.0.9 출력 고정값 비교(AC19).
 
 ### Monitoring
 

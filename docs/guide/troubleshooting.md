@@ -178,11 +178,15 @@ After upgrading from 1.0.x, the first tab that loads takes over the setup the pr
 
 ### Symptom
 
-With `setupMockingServer` (Next.js, Vite SSR, …), the first paint after a reload shows mock responses that do not match the panel of that tab — typically the defaults, or the setup of another tab — and the page corrects itself once the client takes over.
+With `setupMockingServer` (Next.js, Vite SSR, …), the server-rendered part of a page shows responses that do not match the panel of that tab after a reload — typically the defaults, or the setup of another tab.
+
+Only data the browser fetches follows the tab's panel again once the client code has loaded. What the server rendered is not fetched again: Server Component output and server-fetched props keep the values from that render until the next navigation or reload, so one page can show real responses in its server-rendered parts and mock responses in its client-fetched parts.
 
 ### Cause & Solution
 
-The server reads the panel state from the `mocking_gui_sync` cookie, and a cookie is shared by every tab of the site. It holds the state of **the tab that last wrote it**, and a tab writes it when it loads and whenever its handlers change. For example: set a handler to `Error` in tab A, open tab B (which loads with the defaults and writes them), then reload tab A — its server render uses B's defaults.
+The server reads the panel state from the `mocking_gui_sync` cookie, and a cookie is shared by every tab of the site. It holds the state of **the tab that last wrote it**. A tab writes it when it loads, whenever its handlers change, and each time it becomes the visible tab again.
+
+Switching back to a tab therefore restores that tab's state in the cookie, and reloading the tab you are looking at renders with its own setup. The mismatch remains when the cookie was written by another tab while this one stayed visible — two windows side by side, for example: set a handler to `Error` in window A, load window B next to it (it starts from the defaults and writes them), then reload window A without switching away from it — its server render uses B's defaults.
 
 - Reload the tab once more, or change any handler in it: the cookie then holds that tab's state again.
 - Work with server rendering in one tab at a time.

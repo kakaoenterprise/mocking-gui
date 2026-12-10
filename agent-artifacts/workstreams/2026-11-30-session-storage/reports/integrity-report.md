@@ -196,7 +196,7 @@ Chrome for Testing 153.0.8010.12 headless shell(Playwright 캐시 build 1243)을
 | M3                          | Chromium 완료, Firefox·Safari 대기               | §6.1의 결과 3종                                                                                                                           |
 | M4                          | 새로고침은 Chromium 완료, 닫은 탭 다시 열기 대기 | headless shell에서 재열기 불가                                                                                                            |
 | M5                          | Chromium 완료, Firefox·Safari 대기               | AC21                                                                                                                                      |
-| M6                          | 대기                                             | next-app-router SSR은 실행하지 않았다. 원인인 쿠키 덮어쓰기와 새로고침 복원은 showcase에서 확인하였다                                     |
+| M6                          | Chromium 완료(2026-12-10, §8.3)                  | next-app-router에서 탭 A Error → 새 탭 B → 탭 A 새로고침을 실행하였다. 탭 복귀는 합성 `visibilitychange`로 대체(headless 한계)            |
 | 1.0.9 실제 업그레이드       | 대기                                             | 1.0.9 형식 envelope 주입으로 대체 확인. 실제 1.0.9 빌드로 만든 상태에서의 업그레이드는 미실행                                             |
 | LAN http (비보안 컨텍스트)  | 대기                                             | Vite 5.4.21의 host 검사가 호스트명 매핑 접근을 차단한다. LAN 인터페이스 바인딩은 하지 않았다. `createId` 대체 경로는 단위 테스트로 검증됨 |
 | 실제 저장소 차단 설정       | 대기                                             | Safari 개인정보 보호 설정 등. sessionStorage 단독 실패는 모사로 확인, localStorage 차단은 I-1                                             |
@@ -208,6 +208,59 @@ Chrome for Testing 153.0.8010.12 headless shell(Playwright 캐시 build 1243)을
 - F-1 처리 여부 결정(showcase 시드 생략 조건).
 - I-1 troubleshooting 기재 여부, I-2 L6 문구 확장, I-3 gui-guide 문구 검토.
 - 릴리스 전 수동 확인: §6.2의 「대기」 항목.
-- 테스트 수 270(34 파일). 릴리스 노트·CHANGELOG에 수치를 기재하는 경우 이 값을 사용한다.
+- 테스트 수는 PR #52 리뷰 대응 후 281(36 파일)이다(§8.4). 릴리스 노트·CHANGELOG에 수치를 기재하는 경우 이 값을 사용한다.
 
-EOD
+## 8. PR #52 리뷰 대응 (2026-12-10)
+
+리뷰 6235577538(kep-ria-ang, 2026-12-08)의 8건을 반영하였다. 분석과 계획은 `executions/phase4-pr52-review-analysis.md`에 있다.
+
+### 8.1 변경 요약
+
+| #   | 지적                                      | 조치                                                                                                                                                                                                |
+| --- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | BroadcastChannel이 Node 프로세스를 붙잡음 | `session.ts`의 `openBroadcastChannel`이 채널 생성 직후 `unref`가 있으면 호출한다. 단위 테스트 1건 추가                                                                                              |
+| 2   | 공유 쿠키로 SSR과 브라우저 상태가 어긋남  | `useSetupMockingGUIWorker`의 `visibilitychange` 핸들러가 탭이 다시 보일 때 그 탭 상태로 `mocking_gui_sync`를 다시 쓴다. `useSetupMockingGUIWorker.cookie.test.tsx` 4건 추가                         |
+| 3   | troubleshooting "corrects itself" 문구    | 스스로 맞춰지는 범위를 브라우저가 가져오는 데이터로 한정하고, 서버가 그린 내용은 다시 가져오지 않는다고 명시. #2 반영 후의 남는 경우(창 2개를 나란히 둔 경우)로 예시 교체                           |
+| 4   | "shared by every tab" 문구                | `gui-guide.md`, `scenario-guide.md`: 불러올 때 적용되며 이미 열린 탭에는 새로고침 후 반영된다고 수정. `api-guide.md` 156행도 #2에 맞춰 갱신                                                         |
+| 5   | ADR-0014 파일 위치                        | `src/utils/browser/webStorage.ts`, `src/store/persistStorage.ts`와 실제 테스트 파일 이름으로 수정                                                                                                   |
+| 6   | 본문에 들어간 `EOD`                       | `integrity-report.md`, `phase2-implementation.md`, `phase3-verification.md` 마지막 줄 삭제                                                                                                          |
+| 7   | 에이전트 참조 문서                        | `critical-checkpoints.md` 22행을 탭 단위 보존 기준으로, `ADR-0007` 33행을 "pure storage-entry encoder"로 갱신                                                                                       |
+| 8   | 폴더 이동으로 끊긴 경로                   | `ADR-0001` 16·143행, `agent-artifacts/README.md` 45행을 `archive/2026-07/2026-07-01-ssr-state-sync/`로 수정. `docs/guide/agentic-usage.md` 23행은 run 폴더 구조의 예시이므로 `{date}-{slug}`로 교체 |
+
+### 8.2 #1 재현 (Node 26.13.0, Jest 29.7.0 + jest-environment-jsdom)
+
+`session.ts`의 `openBroadcastChannel`과 같은 순서(채널 생성 → `onmessage` 등록 → 닫지 않음)를 스크래치 디렉터리에서 실행하였다. 라이브러리 빌드 산출물을 Jest에서 직접 마운트한 것은 아니다.
+
+| 실행                                                              | 결과                                                                                          |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Node 단독, `unref` 없음                                           | 3초 뒤에도 프로세스가 살아 있음                                                               |
+| Node 단독, `unref` 호출                                           | 즉시 종료                                                                                     |
+| Jest + jsdom 기본 환경                                            | `typeof BroadcastChannel === 'undefined'`. 채널이 열리지 않아 정상 종료                       |
+| Jest + jsdom, Node `BroadcastChannel`을 전역에 넣음, `unref` 없음 | 테스트 통과 후 종료하지 않음("Jest did not exit one second after the test run has completed") |
+| 같은 조건, `unref` 호출                                           | 정상 종료                                                                                     |
+
+기본 Jest + jsdom 환경에는 `BroadcastChannel`이 없어 문제가 나타나지 않는다. Node의 `BroadcastChannel`을 전역에 넣은 설정(MSW 2를 Jest에서 쓰기 위한 polyfill 등)과 Vitest jsdom처럼 Node 전역이 노출되는 환경에서 나타나며, `unref`로 해소된다.
+
+### 8.3 #2 실측 (next-app-router, Chrome for Testing 153.0.8010.12 headless shell)
+
+`next dev`(Next.js 16.3.5)로 예제를 띄우고 CDP 스크립트로 같은 브라우저 컨텍스트의 탭 2개를 구동하였다. 서버 렌더 결과는 문서 응답 본문에서, 브라우저 상태는 `sessionStorage`에서 읽었다. 탭 A의 Error 설정은 패널 조작 대신 패널이 저장하는 형식 그대로 `sessionStorage`에 써서 만들었다.
+
+| 순서                                              | 탭 A 서버 렌더      | 탭 A 브라우저 상태  | 쿠키                                 |
+| ------------------------------------------------- | ------------------- | ------------------- | ------------------------------------ |
+| 1. 탭 A에서 Error 설정                            | mock Error(400)     | on / Manual / Error | `v2~4cffuv.M.Error`                  |
+| 2. 새 탭 B 로드(기본값)                           | —                   | —                   | 없음                                 |
+| 3a. 탭 A가 다시 보이는 일 없이 새로고침           | mock 없음(실제 API) | on / Manual / Error | **불일치**                           |
+| 3b. 탭 A로 돌아온 뒤(`visibilitychange`) 새로고침 | mock Error(400)     | on / Manual / Error | `v2~4cffuv.M.Error`로 복원, **일치** |
+
+- 3a는 리뷰에서 지적한 어긋남의 재현이며, 탭이 계속 보이는 상태에서 다른 탭이 쿠키를 쓴 경우(창 2개를 나란히 둔 경우 등)에는 수정 후에도 남는다. troubleshooting에 기재하였다.
+- headless shell은 탭 전환으로 `visibilitychange`를 발생시키지 않아(`Target.activateTarget` 후 이벤트 0건) 3b는 `document.dispatchEvent(new Event('visibilitychange'))`로 대체하였다. 실제 브라우저의 탭 전환으로는 확인하지 않았다(확인 필요).
+
+### 8.4 품질 게이트 (Node 26.13.0)
+
+저장소 루트에서 `pnpm lint` → `pnpm test` → `pnpm build`를 실행하였다. 모두 exit 0.
+
+- lint: 오류 0건, 경고 1건(`packages/mocking-gui/coverage/block-navigation.js`의 unused eslint-disable. 커버리지 산출물이며 이번 변경과 무관).
+- test: 36 파일, 281 테스트 통과.
+- build: turbo 5개 태스크 성공.
+- 추가한 테스트 5건은 수정 전 코드에서 3건이 실패하는 것을 확인하였다(`unref` 1건, 쿠키 재기록 2건). 나머지 2건은 "쓰지 않는다"를 확인하는 테스트다.
+- Node 22.23.4(CI 버전) 재실행은 하지 않았다(확인 필요).

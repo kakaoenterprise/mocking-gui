@@ -19,7 +19,7 @@ A precision inspection list of **low-level technical behaviors and core feature 
 
 - [ ] **Shadow DOM Event Bubble**: Do click/input events inside the panel not trigger external application event listeners or interfere with event propagation?
 - [ ] **Global Style Bleeding**: Do styles inside the panel not affect external DOM elements, and conversely, do external libraries (Tailwind, Bootstrap, etc.) not break the panel UI?
-- [ ] **Store Persistence Integrity**: After a forced browser close and reconnection, are the state values in `localStorage` restored without corruption so that previous mocking settings are maintained?
+- [ ] **Store Persistence Integrity**: Handler state (handler settings, saved scenarios, active scenario) is kept per tab in `sessionStorage` (ADR-0014). After a reload of the same tab, is it restored without corruption? A new tab starting from the defaults and a closed tab losing its handler state are the intended behavior, not defects. Panel settings (position, size, search, filters) stay in `localStorage`: are they restored after a browser restart?
 
 ## 4. Swagger & Scenario Engine (Advanced Feature Chain)
 

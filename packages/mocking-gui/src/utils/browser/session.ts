@@ -131,10 +131,18 @@ export const createSessionIdentity = ({
   };
 };
 
+/** Node's `BroadcastChannel` (also what jsdom test runners expose) can be `unref`ed; a browser's cannot. */
+const hasUnref = (channel: object): channel is { unref: () => void } =>
+  'unref' in channel && typeof channel.unref === 'function';
+
 const openBroadcastChannel: OpenSessionChannel = onMessage => {
   if (typeof BroadcastChannel === 'undefined') return null;
   try {
     const channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME.SESSION);
+    // In Node an open channel with a listener keeps the process alive until it
+    // is closed, and this one closes only on `pagehide`. Without `unref`, a
+    // consumer's jsdom test run would not exit after mounting the boundary.
+    if (hasUnref(channel)) channel.unref();
     channel.onmessage = (event: MessageEvent<unknown>) => onMessage(event.data);
     return {
       post: message => {

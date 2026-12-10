@@ -123,5 +123,3 @@ AC 대조에서 공백 2건을 확인하여 테스트를 추가하였다(보고�
 | `/private/tmp/claude-501/-Users-mei-Desktop-mocking-gui/9ffc53c5-d000-4c41-a1f9-0a94df322e1b/scratchpad/e2e/cdp.mjs` | CDP 구동부(탭·팝업 auto-attach, 콘솔·예외·요청 기록, context 단위 init script)                         |
 | `/private/tmp/claude-501/-Users-mei-Desktop-mocking-gui/9ffc53c5-d000-4c41-a1f9-0a94df322e1b/scratchpad/e2e/run.mjs` | 실측 시나리오 전체(`BASE` 환경 변수로 대상 주소 지정)                                                  |
 | `/private/tmp/claude-501/-Users-mei-Desktop-mocking-gui/9ffc53c5-d000-4c41-a1f9-0a94df322e1b/scratchpad/logs/`       | 게이트 로그(`n26-*`, `n22-*`, `r-n*`), 실측 로그(`e2e-run1.log`–`e2e-run4.log`, 최종은 `e2e-run4.log`) |
-
-EOD

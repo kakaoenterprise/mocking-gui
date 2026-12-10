@@ -68,4 +68,4 @@ Manage panel settings.
 - **Position**: Set the panel's position (e.g., Bottom Left, Top Right).
 - **Size**: Adjust the panel's size (Small, Medium, Large).
 
-These settings, and the API tab's search and filters, are shared by every tab and kept across browser restarts.
+These settings, and the API tab's search and filters, are stored once for the site (`localStorage`) and kept across browser restarts. Every tab reads them when it loads: a change made in one tab does not appear in tabs that are already open until they are reloaded.

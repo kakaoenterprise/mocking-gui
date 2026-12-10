@@ -53,7 +53,7 @@ export const mockConfig = {
 };
 ```
 
-Panel layout and filters (Settings tab, search) are shared by every tab and kept across browser restarts.
+Panel layout and filters (Settings tab, search) are stored once for the site and kept across browser restarts. A tab picks them up when it loads, so a change made in another tab shows after a reload.
 
 ## Programmatic Scenarios & Test Injection (experimental)
 

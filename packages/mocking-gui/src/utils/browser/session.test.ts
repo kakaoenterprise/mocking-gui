@@ -369,6 +369,25 @@ describe('ensureSessionIdentity', () => {
     expect(getSessionId()).toMatch(UUID_V4);
   });
 
+  it('unrefs a Node-style channel so it cannot keep a test process alive', async () => {
+    const unref = vi.fn();
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class {
+        onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
+        postMessage() {}
+        close() {}
+        unref = unref;
+      },
+    );
+    const { ensureSessionIdentity, getSessionId } = await loadSessionModule();
+
+    ensureSessionIdentity();
+
+    expect(unref).toHaveBeenCalledTimes(1);
+    expect(getSessionId()).toMatch(UUID_V4);
+  });
+
   it('closes the channel on pagehide and probes again on a bfcache pageshow (AC15)', async () => {
     session.storage.setItem(KEY, createId()); // inherited: the boot probe is expected
     stubBroadcastChannel();
