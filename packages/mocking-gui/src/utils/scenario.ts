@@ -1,5 +1,5 @@
 import { HandlerType, ScenarioMatchStatus } from '../types/handler';
-import { getHandlerKey } from './common/keys';
+import { getHandlerInfoFromKey, getHandlerKey } from './common/keys';
 import { validateAndUpdateStoredConfig } from './handler/core';
 import type { HandlerState, Scenario, StoredHandlerVariants } from '../types/handler';
 
@@ -362,6 +362,32 @@ export const selectImportableScenarios = (
   }
 
   return importable;
+};
+
+/**
+ * Filters scenarios by a search keyword, keeping their original order.
+ * A scenario matches when the trimmed keyword appears (case-insensitive) in its name
+ * or in the method or URL of any handler included in its configs. The description is
+ * not searched because the scenario card does not show it.
+ *
+ * @param scenarios - The scenarios to filter.
+ * @param keyword - The raw search keyword as typed by the user.
+ * @returns The matching scenarios; the input array itself when the keyword is empty.
+ */
+export const filterScenariosByKeyword = (scenarios: Scenario[], keyword: string): Scenario[] => {
+  const normalizedKeyword = keyword.trim().toLowerCase();
+  if (!normalizedKeyword) return scenarios;
+
+  const includesKeyword = (value: string) => value.toLowerCase().includes(normalizedKeyword);
+
+  return scenarios.filter(
+    scenario =>
+      includesKeyword(scenario.name) ||
+      Object.keys(scenario.configs).some(handlerKey => {
+        const { method, url } = getHandlerInfoFromKey(handlerKey);
+        return includesKeyword(method) || includesKeyword(url);
+      }),
+  );
 };
 
 /**
