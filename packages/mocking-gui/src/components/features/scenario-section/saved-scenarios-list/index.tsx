@@ -8,6 +8,7 @@ import {
   encodeScenario,
   exportScenariosToFile,
   filterScenariosByKeyword,
+  getScenarioMatchHint,
   parseScenariosFromFile,
 } from '@utils/scenario';
 import HeaderSection from './HeaderSection';
@@ -172,6 +173,7 @@ const SavedScenariosList = () => {
                 setExpandedScenarioId(expandedScenarioId === scenario.id ? null : scenario.id)
               }
               handlers={handlers}
+              matchHint={getScenarioMatchHint(scenario, searchKeyword)}
             />
           );
         })}

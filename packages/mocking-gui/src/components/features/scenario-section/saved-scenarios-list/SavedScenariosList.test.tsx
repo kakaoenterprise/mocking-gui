@@ -163,6 +163,49 @@ describe('SavedScenariosList search', () => {
     expect(getCardNames()).toEqual(['Login failure', 'Empty cart', 'User directory']);
   });
 
+  const getMatchHints = () =>
+    Array.from(container.querySelectorAll('[data-slot="scenario-match-hint"]')).map(
+      hint => hint.textContent,
+    );
+
+  it('C9: should show which API matched on a card found through its API', () => {
+    seedStore(scenarios);
+    render();
+
+    typeKeyword('/users');
+
+    expect(getCardNames()).toEqual(['User directory']);
+    expect(getMatchHints()).toEqual(['Matches get /users']);
+  });
+
+  it('C10: should not show a match hint when the card was found by its name', () => {
+    seedStore(scenarios);
+    render();
+
+    typeKeyword('LOGIN');
+
+    expect(getCardNames()).toEqual(['Login failure']);
+    expect(getMatchHints()).toEqual([]);
+  });
+
+  it('C11: should count the other matching APIs and hide the hint once the keyword is cleared', () => {
+    const multiHandler: Scenario = {
+      ...createScenario('multi', 'Multi', handlers[1]),
+      configs: {
+        [getHandlerKey(handlers[1])]: { active: true, type: HandlerType.MANUAL, variant: 'A' },
+        [getHandlerKey(handlers[2])]: { active: true, type: HandlerType.MANUAL, variant: 'B' },
+      },
+    };
+    seedStore([multiHandler]);
+    render();
+
+    typeKeyword('api.example.com');
+    expect(getMatchHints()).toEqual(['Matches get https://api.example.com/cart +1 more']);
+
+    typeKeyword('');
+    expect(getMatchHints()).toEqual([]);
+  });
+
   it('C8: should keep the search input stuck to the top over an opaque background, like the API tab', () => {
     seedStore(scenarios);
     render();

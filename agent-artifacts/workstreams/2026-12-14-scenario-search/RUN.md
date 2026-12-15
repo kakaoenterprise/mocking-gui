@@ -91,6 +91,23 @@ Each step is a separate commit-sized unit; commits are made only when the user a
 | S2  | Type something         | Clear button (`type="button"`, `aria-label="Clear search"`) |
 | S3  | Click the clear button | Value empty; button gone; focus stays in the input          |
 
+### 4.2b Automated — match hint (PR #54 review)
+
+| #   | Case                                            | Expected                                |
+| --- | ----------------------------------------------- | --------------------------------------- |
+| H1  | Empty or whitespace keyword                     | `null`                                  |
+| H2  | Name matches (an included API matches too)      | `null`                                  |
+| H3  | Only an included URL matches                    | That handler; `displayUrl` is the path  |
+| H4  | Only an included method matches                 | That handler; `displayUrl` is the path  |
+| H5  | Several handlers match                          | First one; `moreCount` = the others     |
+| H6  | Keyword with spaces, different case             | Same as the trimmed, lower-case keyword |
+| H7  | Nothing matches / no handlers                   | `null`                                  |
+| H8  | Keyword only in the origin                      | `displayUrl` is the full URL            |
+| H9  | Relative URL                                    | `displayUrl` is the URL as it is        |
+| C9  | Type `/users`                                   | Card shows `Matches get /users`         |
+| C10 | Type a name keyword                             | No hint                                 |
+| C11 | Two handlers match, then the keyword is cleared | `... +1 more`, then no hint             |
+
 ### 4.3 Automated — regression
 
 - Existing suites pass unchanged (`vitest run`), including `APIGroupHeader.test.tsx`.
@@ -134,7 +151,10 @@ Plan approved by morri.k on 2026-12-14 with the defaults above unchanged.
 - PR #54 review (2026-12-15):
   - kep-mei-yo, placeholder: "by name or API" read as name-only. Changed to "Search scenarios by method, name or url", the same wording as the API tab's "Search APIs by method, name or url". No test asserts the placeholder text.
   - kep-ria-ang, sticky search input: the input scrolled away with the list while the API tab's search stays on top. Wrapped it in `sticky top-0 z-50 bg-panel py-1`, the same classes as the API tab's search bar; this reverses the "not sticky" default in §2. New test C8 (failed red first). Checked in headless Chrome on the showcase: scrolled to the bottom the bar sits at the top of the scroll area with cards passing under it; with Import open the bar stays below the Import box at the top and stays on top of it when scrolled (the element painted at the bar is the bar). Gate: lint exit 0; 30 files / 237 tests passed; build succeeded.
-  - kep-ria-ang, API-only matches not visible on a collapsed card: open, waiting on the user's UI choice.
+  - kep-ria-ang, API-only matches not visible on a collapsed card: the user chose the one-line hint over auto-expanding (auto-expanding makes the list long, and only one card can be expanded at a time). New `getScenarioMatchHint(scenario, keyword)` in `utils/scenario.ts` shares the matching helper with `filterScenariosByKeyword`; it returns `null` when the keyword is empty, the name matches, or no handler matches, and otherwise the first matching handler, a `displayUrl` and the count of other matches. `ScenarioCard` shows it under the date as `Matches POST /v1/checkout +N more` (`data-slot="scenario-match-hint"`, full method + URL in `title`).
+    - `displayUrl` drops the origin when the keyword matched the method or the rest of the URL. In the first browser check the full URL was truncated in a 560px-wide viewport and hid the matched `checkout`; with the path only it fits. A keyword found only in the origin keeps the full URL; relative URLs are shown as they are.
+    - Tests H1–H9 (unit) and C9–C11 (component), each run red first. Gate: lint exit 0 (0 warnings); 30 files / 249 tests passed; build succeeded.
+    - Browser check in headless Chrome on the showcase: `/checkout` → `Matches POST /v1/checkout` on the two checkout scenarios, also untruncated at 560px; `mocking-gui.demo` → full URL with `+1 more` / `+2 more`; `brand` (name match) → no hint; no console errors.
 
 ## 6. Validation
 
