@@ -147,7 +147,7 @@ const SavedScenariosList = () => {
         <SearchInput
           value={searchKeyword}
           onChange={setSearchKeyword}
-          placeholder="Search scenarios by name or API"
+          placeholder="Search scenarios by method, name or url"
           aria-label="Search saved scenarios"
         />
       )}

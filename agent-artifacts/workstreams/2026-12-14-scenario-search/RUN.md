@@ -131,6 +131,9 @@ Plan approved by morri.k on 2026-12-14 with the defaults above unchanged.
   - Dropped `description` from `filterScenariosByKeyword` (§2). U4 flipped to "excluded" first and failed red, then the function changed.
   - `components/common/SearchInput.tsx` — clear button (`lucide-react` `X`, `type="button"`, `aria-label`/`title` "Clear search"), shown when `value !== ''`; refocuses the input via a ref.
   - `components/common/SearchInput.test.tsx` — new, S1–S3. `SavedScenariosList.test.tsx` — C7. S2, S3, C7 failed red before the button existed.
+- PR #54 review (2026-12-15):
+  - kep-mei-yo, placeholder: "by name or API" read as name-only. Changed to "Search scenarios by method, name or url", the same wording as the API tab's "Search APIs by method, name or url". No test asserts the placeholder text.
+  - kep-ria-ang, API-only matches not visible on a collapsed card; kep-ria-ang, sticky search input: open, not addressed yet.
 
 ## 6. Validation
 
