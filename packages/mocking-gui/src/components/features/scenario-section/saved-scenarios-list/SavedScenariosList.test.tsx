@@ -162,4 +162,14 @@ describe('SavedScenariosList search', () => {
     expect(getSearchInput()?.value).toBe('');
     expect(getCardNames()).toEqual(['Login failure', 'Empty cart', 'User directory']);
   });
+
+  it('C8: should keep the search input stuck to the top over an opaque background, like the API tab', () => {
+    seedStore(scenarios);
+    render();
+
+    const stickyBar = getSearchInput()?.closest('.sticky');
+    expect(stickyBar).not.toBeNull();
+    expect(stickyBar?.classList.contains('top-0')).toBe(true);
+    expect(stickyBar?.classList.contains('bg-panel')).toBe(true);
+  });
 });

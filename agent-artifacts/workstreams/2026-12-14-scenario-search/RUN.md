@@ -35,7 +35,7 @@ Proposed defaults (change at the approval gate if needed):
 - The input value keeps what the user typed. Lower-casing happens only at comparison time. (The API tab stores the lower-cased value, so typing `Users` shows `users`. This run does not change that.)
 - The input is shown only when at least one scenario is saved.
 - The header keeps the total count (`N scenarios saved`). When the keyword hides every scenario, the list shows "No scenarios match "<keyword>"." instead of the "No saved scenarios" empty state.
-- The input is not sticky. The API tab's sticky bar keeps its filters in view over a long list; the scenario cards are few and tall, so a sticky bar would cover them.
+- ~~The input is not sticky.~~ _Changed in PR #54 review (2026-12-15):_ the input is sticky, like the API tab's search bar, so it stays reachable over a long list (see §5).
 - Matching logic is a pure function `filterScenariosByKeyword(scenarios, keyword)` in `utils/scenario.ts`, so it can be unit tested without React.
 - Expand state, active scenario and Apply / Share / Delete are unaffected by filtering. A card hidden by the filter keeps its expanded state when it reappears.
 - No ADR: no architecture-level decision.
@@ -133,7 +133,8 @@ Plan approved by morri.k on 2026-12-14 with the defaults above unchanged.
   - `components/common/SearchInput.test.tsx` — new, S1–S3. `SavedScenariosList.test.tsx` — C7. S2, S3, C7 failed red before the button existed.
 - PR #54 review (2026-12-15):
   - kep-mei-yo, placeholder: "by name or API" read as name-only. Changed to "Search scenarios by method, name or url", the same wording as the API tab's "Search APIs by method, name or url". No test asserts the placeholder text.
-  - kep-ria-ang, API-only matches not visible on a collapsed card; kep-ria-ang, sticky search input: open, not addressed yet.
+  - kep-ria-ang, sticky search input: the input scrolled away with the list while the API tab's search stays on top. Wrapped it in `sticky top-0 z-50 bg-panel py-1`, the same classes as the API tab's search bar; this reverses the "not sticky" default in §2. New test C8 (failed red first). Checked in headless Chrome on the showcase: scrolled to the bottom the bar sits at the top of the scroll area with cards passing under it; with Import open the bar stays below the Import box at the top and stays on top of it when scrolled (the element painted at the bar is the bar). Gate: lint exit 0; 30 files / 237 tests passed; build succeeded.
+  - kep-ria-ang, API-only matches not visible on a collapsed card: open, waiting on the user's UI choice.
 
 ## 6. Validation
 

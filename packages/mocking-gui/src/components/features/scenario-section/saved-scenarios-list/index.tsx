@@ -144,12 +144,14 @@ const SavedScenariosList = () => {
       />
 
       {scenarios.length > 0 && (
-        <SearchInput
-          value={searchKeyword}
-          onChange={setSearchKeyword}
-          placeholder="Search scenarios by method, name or url"
-          aria-label="Search saved scenarios"
-        />
+        <div className="sticky top-0 z-50 bg-panel py-1">
+          <SearchInput
+            value={searchKeyword}
+            onChange={setSearchKeyword}
+            placeholder="Search scenarios by method, name or url"
+            aria-label="Search saved scenarios"
+          />
+        </div>
       )}
 
       <Card className="flex flex-col gap-4 border-none bg-panel">
