@@ -1,8 +1,8 @@
+import SearchInput from '@components/common/SearchInput';
 import { ItemContent } from '@components/ui/Item';
 import { useHandlerStore } from '@store/useHandlerStore';
 
 import SearchFilterBar from './SearchFilterBar';
-import SearchInput from './SearchInput';
 
 type APISearchProps = {
   defaultSearchValue?: string;
@@ -37,7 +37,11 @@ const APISearch = (props: APISearchProps) => {
   return (
     <section className="sticky top-0 z-50 bg-panel py-1" aria-label="API search filters">
       <ItemContent className="flex-col gap-3">
-        <SearchInput value={defaultSearchValue} onChange={onChangeSearchValue} />
+        <SearchInput
+          value={defaultSearchValue}
+          onChange={onChangeSearchValue}
+          placeholder="Search APIs by method, name or url"
+        />
         <SearchFilterBar
           methodFilter={methodFilter}
           isActiveOnly={isActiveOnly}

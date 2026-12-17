@@ -1,5 +1,5 @@
 import { HandlerType, ScenarioMatchStatus } from '../types/handler';
-import { getHandlerKey } from './common/keys';
+import { getHandlerInfoFromKey, getHandlerKey } from './common/keys';
 import { validateAndUpdateStoredConfig } from './handler/core';
 import type { HandlerState, Scenario, StoredHandlerVariants } from '../types/handler';
 
@@ -363,6 +363,102 @@ export const selectImportableScenarios = (
 
   return importable;
 };
+
+/**
+ * Filters scenarios by a search keyword, keeping their original order.
+ * A scenario matches when the trimmed keyword appears (case-insensitive) in its name
+ * or in the method or URL of any handler included in its configs. The description is
+ * not searched because the scenario card does not show it.
+ *
+ * @param scenarios - The scenarios to filter.
+ * @param keyword - The raw search keyword as typed by the user.
+ * @returns The matching scenarios; the input array itself when the keyword is empty.
+ */
+export const filterScenariosByKeyword = (scenarios: Scenario[], keyword: string): Scenario[] => {
+  const normalizedKeyword = normalizeSearchKeyword(keyword);
+  if (!normalizedKeyword) return scenarios;
+
+  return scenarios.filter(
+    scenario =>
+      includesKeyword(scenario.name, normalizedKeyword) ||
+      getHandlersMatchingKeyword(scenario, normalizedKeyword).length > 0,
+  );
+};
+
+/**
+ * Why a scenario matched a search keyword through one of its included APIs.
+ * `displayUrl` drops the origin when the keyword is not in it, so a truncated hint
+ * still shows the part that matched. `moreCount` is the number of other included
+ * handlers that also match.
+ */
+export type ScenarioMatchHint = {
+  method: string;
+  url: string;
+  displayUrl: string;
+  moreCount: number;
+};
+
+/**
+ * Explains an API-only match for the collapsed scenario card, which shows the name
+ * but not the included handlers.
+ *
+ * @param scenario - A scenario shown in the filtered list.
+ * @param keyword - The raw search keyword as typed by the user.
+ * @returns The first included handler whose method or URL matches, with the count of
+ *   other matches; `null` when the keyword is empty, the name matches, or no handler matches.
+ */
+export const getScenarioMatchHint = (
+  scenario: Scenario,
+  keyword: string,
+): ScenarioMatchHint | null => {
+  const normalizedKeyword = normalizeSearchKeyword(keyword);
+  if (!normalizedKeyword || includesKeyword(scenario.name, normalizedKeyword)) return null;
+
+  const [firstMatch, ...otherMatches] = getHandlersMatchingKeyword(scenario, normalizedKeyword);
+  if (!firstMatch) return null;
+
+  return {
+    method: firstMatch.method,
+    url: firstMatch.url,
+    displayUrl: getMatchDisplayUrl(firstMatch, normalizedKeyword),
+    moreCount: otherMatches.length,
+  };
+};
+
+const normalizeSearchKeyword = (keyword: string) => keyword.trim().toLowerCase();
+
+const includesKeyword = (value: string, normalizedKeyword: string) =>
+  value.toLowerCase().includes(normalizedKeyword);
+
+/**
+ * Returns the URL without its origin when the keyword matched the method or the rest of
+ * the URL; the full URL when the keyword is only in the origin or the URL is relative.
+ */
+const getMatchDisplayUrl = (
+  { method, url }: { method: string; url: string },
+  normalizedKeyword: string,
+) => {
+  let origin: string;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return url;
+  }
+  if (!url.startsWith(origin)) return url;
+
+  const path = url.slice(origin.length) || '/';
+  const keywordOutsideOrigin =
+    includesKeyword(method, normalizedKeyword) || includesKeyword(path, normalizedKeyword);
+  return keywordOutsideOrigin ? path : url;
+};
+
+const getHandlersMatchingKeyword = (scenario: Scenario, normalizedKeyword: string) =>
+  Object.keys(scenario.configs)
+    .map(handlerKey => getHandlerInfoFromKey(handlerKey))
+    .filter(
+      ({ method, url }) =>
+        includesKeyword(method, normalizedKeyword) || includesKeyword(url, normalizedKeyword),
+    );
 
 /**
  * Parses a JSON file into a list of scenarios.

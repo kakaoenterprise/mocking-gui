@@ -1,11 +1,14 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
+import SearchInput from '@components/common/SearchInput';
 import { Card } from '@components/ui/Card';
 import { useHandlerStore } from '@store/useHandlerStore';
 import {
   decodeScenarioAsync,
   encodeScenario,
   exportScenariosToFile,
+  filterScenariosByKeyword,
+  getScenarioMatchHint,
   parseScenariosFromFile,
 } from '@utils/scenario';
 import HeaderSection from './HeaderSection';
@@ -30,6 +33,12 @@ const SavedScenariosList = () => {
   const [importErrorMessage, setImportErrorMessage] = useState<string | null>(null);
   const [isImportSectionVisible, setIsImportSectionVisible] = useState(false);
   const [expandedScenarioId, setExpandedScenarioId] = useState<string | null>(null);
+  const [searchKeyword, setSearchKeyword] = useState('');
+
+  const filteredScenarios = useMemo(
+    () => filterScenariosByKeyword(scenarios, searchKeyword),
+    [scenarios, searchKeyword],
+  );
 
   const handleUpdateScenario = useCallback(
     (id: string, configs: Record<string, StoredHandlerVariants>) => {
@@ -135,8 +144,19 @@ const SavedScenariosList = () => {
         onFileImport={handleFileImport}
       />
 
+      {scenarios.length > 0 && (
+        <div className="sticky top-0 z-50 bg-panel py-1">
+          <SearchInput
+            value={searchKeyword}
+            onChange={setSearchKeyword}
+            placeholder="Search scenarios by method, name or url"
+            aria-label="Search saved scenarios"
+          />
+        </div>
+      )}
+
       <Card className="flex flex-col gap-4 border-none bg-panel">
-        {scenarios?.map(scenario => {
+        {filteredScenarios.map(scenario => {
           const isActive = activeScenarioId === scenario.id;
 
           return (
@@ -153,6 +173,7 @@ const SavedScenariosList = () => {
                 setExpandedScenarioId(expandedScenarioId === scenario.id ? null : scenario.id)
               }
               handlers={handlers}
+              matchHint={getScenarioMatchHint(scenario, searchKeyword)}
             />
           );
         })}
@@ -164,6 +185,11 @@ const SavedScenariosList = () => {
               Add handlers from the API tab to create your own scenario.
             </p>
           </article>
+        )}
+        {scenarios.length > 0 && filteredScenarios.length === 0 && (
+          <p className="py-8 text-center text-sm text-muted-foreground">
+            No scenarios match "{searchKeyword}".
+          </p>
         )}
       </Card>
     </section>
