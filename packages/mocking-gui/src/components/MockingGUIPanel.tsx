@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { X } from 'lucide-react';
+import PanelFindBar from '@components/common/PanelFindBar';
 import ApiSection from '@components/features/api-section';
 import ScenarioSection from '@components/features/scenario-section';
 import ScenarioDraftBar from '@components/features/scenario-section/ScenarioDraftBar';
@@ -13,6 +14,7 @@ import { Card, CardContent } from '@components/ui/Card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@components/ui/Tabs';
 import { PanelTab } from '@constants/tab';
 import { panelZIndex } from '@constants/zIndex';
+import { usePanelFind } from '@hooks/usePanelFind';
 import { PanelPosition, PanelSize } from '@mocking-gui-types/panel';
 import { usePanelStore } from '@store/usePanelStore';
 
@@ -24,6 +26,8 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
   const [activeTab, setActiveTab] = useState<string>(PanelTab.API);
   const panelSize = usePanelStore(state => state.panelSize);
   const panelPosition = usePanelStore(state => state.panelPosition);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const { isOpen: isFindOpen, handleKeyDown, findBarProps } = usePanelFind(panelRef);
 
   const panelDimensions = getPanelSize(panelSize);
   const positionClass = getPanelPosition(panelPosition);
@@ -39,7 +43,11 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
 
   return (
     <Card
-      className={`bg-panel fixed ${positionClass} flex flex-col overflow-hidden border border-slate-200 rounded-xl shadow-2xl transition-all duration-300 ease-in-out @container`}
+      ref={panelRef}
+      // Focusable, so a click on blank space keeps focus inside the panel and the find shortcut works.
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      className={`bg-panel fixed ${positionClass} flex flex-col overflow-hidden border border-slate-200 rounded-xl shadow-2xl transition-all duration-300 ease-in-out outline-none @container`}
       style={controlledPanelStyle}
     >
       <Tabs
@@ -77,6 +85,7 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
         </CardContent>
       </Tabs>
       <ScenarioDraftBar onTabChange={handleTabChange} />
+      {isFindOpen && <PanelFindBar {...findBarProps} />}
     </Card>
   );
 };
