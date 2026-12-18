@@ -1,0 +1,109 @@
+name: pr-notify-google-chat
+
+# Posts a card to the Mocking GUI Google Chat space when a pull request is ready for review.
+#
+# pull_request_target (not pull_request): PRs here come from forks, and a fork PR's
+# pull_request run gets no secrets, so the webhook would be empty. This job never checks
+# out or runs PR code; PR fields reach the script only through env and are JSON-encoded by jq.
+#
+# GitHub blocks pull_request_target on public repositories by default (since 2026-12-02).
+# This workflow runs only while a repository Actions policy (Settings > Actions > Policies)
+# allows pull_request_target for this file. Renaming this file or adding a trigger needs
+# that policy updated too.
+#
+# Secret: GOOGLE_CHAT_WEBHOOK_URL (incoming webhook of the Mocking GUI space).
+# When it is missing the job logs a warning and succeeds.
+
+on:
+  pull_request_target:
+    types: [opened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Notify Google Chat
+    # Drafts notify when they become ready_for_review. Bot PRs (Dependabot) are skipped:
+    # they get Dependabot secrets, not Actions secrets, and arrive in monthly batches.
+    if: github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send card
+        env:
+          WEBHOOK_URL: ${{ secrets.GOOGLE_CHAT_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AVATAR: ${{ github.event.pull_request.user.avatar_url }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.label }}
+          PR_ADDITIONS: ${{ github.event.pull_request.additions }}
+          PR_DELETIONS: ${{ github.event.pull_request.deletions }}
+          PR_FILES: ${{ github.event.pull_request.changed_files }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ', ') }}
+          PR_REVIEWERS: ${{ join(github.event.pull_request.requested_reviewers.*.login, ', ') }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${WEBHOOK_URL:-}" ]; then
+            echo "::warning::GOOGLE_CHAT_WEBHOOK_URL is not set; skipping the Google Chat notification."
+            exit 0
+          fi
+
+          # cardsV2 textParagraph renders a subset of HTML, so user-supplied text goes through @html.
+          payload=$(jq -n \
+            --arg repo "$REPO" \
+            --arg number "$PR_NUMBER" \
+            --arg title "$PR_TITLE" \
+            --arg url "$PR_URL" \
+            --arg author "$PR_AUTHOR" \
+            --arg avatar "$PR_AVATAR" \
+            --arg base "$PR_BASE" \
+            --arg head "$PR_HEAD" \
+            --arg additions "$PR_ADDITIONS" \
+            --arg deletions "$PR_DELETIONS" \
+            --arg files "$PR_FILES" \
+            --arg labels "$PR_LABELS" \
+            --arg reviewers "$PR_REVIEWERS" \
+            '{
+              cardsV2: [{
+                cardId: "pr-\($number)",
+                card: {
+                  header: {
+                    title: "새 PR #\($number)",
+                    subtitle: $repo,
+                    imageUrl: $avatar,
+                    imageType: "CIRCLE"
+                  },
+                  sections: [{
+                    widgets: ([
+                      { textParagraph: { text: "<b>\($title | @html)</b>" } },
+                      { decoratedText: { topLabel: "작성자", text: ($author | @html) } },
+                      { decoratedText: { topLabel: "브랜치", text: "\($head | @html) → \($base | @html)" } },
+                      { decoratedText: { topLabel: "변경", text: "파일 \($files)개 · <font color=\"#1a7f37\">+\($additions)</font> <font color=\"#d1242f\">-\($deletions)</font>" } }
+                    ]
+                    + (if $reviewers != "" then [{ decoratedText: { topLabel: "리뷰어", text: ($reviewers | @html) } }] else [] end)
+                    + (if $labels != "" then [{ decoratedText: { topLabel: "라벨", text: ($labels | @html) } }] else [] end)
+                    + [{
+                      buttonList: { buttons: [{ text: "PR 열기", onClick: { openLink: { url: $url } } }] }
+                    }])
+                  }]
+                }
+              }]
+            }')
+
+          # One thread per PR, so later messages about the same PR can reply into it.
+          separator='?'
+          case "$WEBHOOK_URL" in *\?*) separator='&' ;; esac
+          url="${WEBHOOK_URL}${separator}threadKey=pr-${PR_NUMBER}&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
+
+          curl --silent --show-error --fail-with-body \
+            --max-time 15 --retry 3 --retry-delay 2 \
+            -H 'Content-Type: application/json; charset=UTF-8' \
+            --data "$payload" \
+            "$url" > /dev/null
+
+          echo "Posted PR #${PR_NUMBER} to Google Chat."
