@@ -233,6 +233,8 @@ export async function register() {
 ```
 
 - `context` tells the interceptor which browser request a backend request belongs to. `contextFromHeaders` reads the session id (`x-mogu-session` header, then `mogu_session` cookie) and the cookie string from web `Headers` or Node's `req.headers`.
+- `context` is read only for a backend request that a handler matches by method and url. A static or ISR page that fetches other urls is not affected by the installation.
+- A static or ISR page (`export const revalidate = …`) that fetches a url a handler matches still reads `context` while it is regenerated, and Next.js fails that render when `headers()` is called ("Page changed from static to dynamic at runtime"): the page keeps its old HTML. Make such a page dynamic while you mock it.
 - On a Node server you run yourself (Express, a custom server), wrap the request handling instead and leave `context` out: `withMockingContext(contextFromHeaders(req.headers), () => handle(req, res))`.
 - `msw/node` is loaded from the dependencies of the working directory. Pass `setupServer` yourself when `msw` is installed somewhere else.
 - Node.js only (22.3 or later). Edge runtimes are not supported.

@@ -1,4 +1,4 @@
-import { getResponse, http, passthrough } from 'msw';
+import { getResponse, http, matchRequestUrl, passthrough } from 'msw';
 
 import { currentMockingContext } from './context';
 import { getHandlerKey } from '../../utils/common/keys';
@@ -9,6 +9,7 @@ import {
   listCookieNames,
 } from '../../utils/common/syncFormat';
 import { convertToMswHandler } from '../../utils/handler/convertToMsw';
+import { toMswPath } from '../../utils/handler/pathParams';
 import { reconstructHandlerConfigsFromCookie } from '../../utils/server/state';
 import { loadSwaggerHandlers } from '../../utils/swagger/load';
 import { mergeHandlersWithSwagger } from '../../utils/swagger/merge';
@@ -95,6 +96,43 @@ const syncKeyOf = (cookie: string | null | undefined): string => {
   return `${single}|${chunks}`;
 };
 
+/** Answers of `canAnswer` are kept per request target while the handlers stay the same. */
+const TARGET_CACHE_LIMIT = 1000;
+
+/**
+ * Whether any handler could answer a request, by its method and url alone. Only
+ * such a request asks for the browser request being rendered: the context
+ * resolver may read the framework's request (Next.js `headers()`), and a static
+ * or ISR render that reads it fails ("Page changed from static to dynamic at
+ * runtime"). A request no handler matches goes through without that read, so
+ * installing the interceptor leaves pages that fetch other urls alone.
+ */
+const createTargetFilter = (handlers: HandlerState[]): ((request: Request) => boolean) => {
+  const routes = handlers.map(handler => ({
+    method: handler.method.toLowerCase(),
+    path: toMswPath(handler.url),
+  }));
+  const cache = new Map<string, boolean>();
+
+  return request => {
+    const url = new URL(request.url);
+    const method = request.method.toLowerCase();
+    const target = `${method} ${url.origin}${url.pathname}`;
+    const cached = cache.get(target);
+    if (cached !== undefined) return cached;
+
+    // A path-only handler url is matched against the request's own origin.
+    const result = routes.some(
+      route =>
+        (route.method === 'all' || route.method === method) &&
+        matchRequestUrl(url, route.path, url.origin).matches,
+    );
+    if (cache.size >= TARGET_CACHE_LIMIT) cache.clear();
+    cache.set(target, result);
+    return result;
+  };
+};
+
 const loadSwaggerHandlersSafe = async (source: { configUrl: string; serverUrl?: string }) => {
   try {
     return await loadSwaggerHandlers(source.configUrl, source.serverUrl);
@@ -112,6 +150,7 @@ const createInstallation = (
   let options = initialOptions;
   let handlers = initialHandlers;
   let byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
+  let canAnswer = createTargetFilter(handlers);
   const cache = new Map<string, RequestHandler[]>();
 
   const handlersFor = (cookie: string | null | undefined): RequestHandler[] => {
@@ -140,6 +179,9 @@ const createInstallation = (
   // different states never see each other's handlers.
   const server: SetupServer = setupServer(
     http.all('*', async ({ request }) => {
+      // Checked before the context: reading it is what a static render must not do.
+      if (!canAnswer(request)) return passthrough();
+
       const context = await resolveContext();
       if (!context) return passthrough();
 
@@ -167,6 +209,7 @@ const createInstallation = (
       options = nextOptions;
       handlers = nextHandlers;
       byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
+      canAnswer = createTargetFilter(handlers);
       cache.clear();
     },
     close() {

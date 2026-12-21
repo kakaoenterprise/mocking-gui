@@ -72,6 +72,7 @@ Three measured problems remained after ADR-0014 (per-tab handler state) and ADR-
 - Negative: the origin check does not stop DNS rebinding (an attacker's host name resolving to the developer's machine matches its own `Host`).
 - Negative: sessions live in one process's memory and are lost on restart.
 - Negative: `msw/node` must be resolvable from the working directory, or passed in.
+- Negative: a static or ISR render that fetches a url a handler matches reads the request context, and Next.js fails that render when the context comes from `headers()`. The interceptor reads the context only for requests a handler matches, so pages that fetch other urls regenerate as before (Next.js 16.3.5 `next start`: an ISR page with `revalidate = 2` stopped regenerating with any fetch before this check, and regenerates after it when its url has no handler).
 
 ### Policy note (ADR-0007)
 
@@ -89,3 +90,4 @@ Three measured problems remained after ADR-0014 (per-tab handler state) and ADR-
 6. **Session cleanup**: no expiry yet. A browser keeps the cookie of a deleted session and gets `unknown_session` until it is cleared.
 7. **Handler edits during development**: the interceptor and the mock server hold the handler list they were installed with.
 8. **Production guard**: nothing in the library refuses to install or mount in a production build.
+9. **Static renders of mocked urls**: telling a static or ISR render from a request render needs a framework signal. Next.js keeps it in an internal store (`work-unit-async-storage`); no public API for it was found. Until then a page that fetches a mocked url has to be dynamic while it is mocked.

@@ -131,6 +131,43 @@ describe('installMockingServer — panel cookie state', () => {
     expect((await fetchUser()).body).toEqual({ source: 'real' });
   });
 
+  it('asks for the browser request only when a handler matches the method and url', async () => {
+    // A context resolver like Next.js `headers()` fails a static or ISR render that
+    // calls it, so a request no handler could answer must not call it at all.
+    let calls = 0;
+    installed = await installMockingServer({
+      mocks: [userHandler],
+      context: () => {
+        calls += 1;
+        return { cookie: cookieFor('Success') };
+      },
+    });
+
+    const other = await fetch(`${BACKEND}/other/1`);
+    expect(await other.json()).toEqual({ source: 'real' });
+    const post = await fetch(`${BACKEND}/user/1`, { method: 'POST', body: '{}' });
+    expect(await post.json()).toEqual({ source: 'real' });
+    expect(calls).toBe(0);
+
+    expect((await fetchUser()).body).toEqual({ source: 'mock', variant: 'Success' });
+    expect(calls).toBe(1);
+  });
+
+  it('matches the handlers of the latest call once the options are replaced', async () => {
+    let calls = 0;
+    const context = () => {
+      calls += 1;
+      return { cookie: cookieFor('Error') };
+    };
+    installed = await installMockingServer({ mocks: [], context });
+    expect((await fetchUser()).body).toEqual({ source: 'real' });
+    expect(calls).toBe(0);
+
+    await installMockingServer({ mocks: [userHandler], context });
+    expect((await fetchUser()).body).toEqual({ source: 'mock', variant: 'Error' });
+    expect(calls).toBe(1);
+  });
+
   it('a second call replaces the options of the running installation', async () => {
     installed = await installMockingServer({ mocks: [] });
     const again = await installMockingServer({ mocks: [userHandler] });
