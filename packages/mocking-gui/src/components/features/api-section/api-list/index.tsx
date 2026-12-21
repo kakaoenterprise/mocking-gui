@@ -1,6 +1,7 @@
 import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
 
 import { Label } from '@components/ui/Label';
+import { FIND_EXCLUDE_PROPS } from '@constants/find';
 import { useHandlerStore } from '@store/useHandlerStore';
 import { getHandlerKey } from '@utils/common/keys';
 import { extractBaseUrl } from '@utils/common/url';
@@ -103,7 +104,7 @@ const APIList = memo(({ search = '', isActiveOnly, methodFilter }: APIListProps)
         : 'No APIs registered.\nUse the Swagger tab to easily register APIs.';
 
     return (
-      <div className="text-center mt-10 mb-10 opacity-80">
+      <div {...FIND_EXCLUDE_PROPS} className="text-center mt-10 mb-10 opacity-80">
         <Label className="whitespace-pre-line">{message}</Label>
       </div>
     );

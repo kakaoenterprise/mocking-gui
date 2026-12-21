@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 
 import { X } from 'lucide-react';
 import PanelFindBar from '@components/common/PanelFindBar';
+import { PanelFindContext } from '@components/common/panelFindContext';
 import ApiSection from '@components/features/api-section';
 import ScenarioSection from '@components/features/scenario-section';
 import ScenarioDraftBar from '@components/features/scenario-section/ScenarioDraftBar';
@@ -27,7 +28,7 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
   const panelSize = usePanelStore(state => state.panelSize);
   const panelPosition = usePanelStore(state => state.panelPosition);
   const panelRef = useRef<HTMLDivElement>(null);
-  const { isOpen: isFindOpen, handleKeyDown, findBarProps } = usePanelFind(panelRef);
+  const { isOpen: isFindOpen, handleKeyDown, findBarProps, findContext } = usePanelFind(panelRef);
 
   const panelDimensions = getPanelSize(panelSize);
   const positionClass = getPanelPosition(panelPosition);
@@ -50,42 +51,44 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
       className={`bg-panel fixed ${positionClass} flex flex-col overflow-hidden border border-slate-200 rounded-xl shadow-2xl transition-all duration-300 ease-in-out outline-none @container`}
       style={controlledPanelStyle}
     >
-      <Tabs
-        value={activeTab}
-        onValueChange={handleTabChange}
-        className="flex flex-col flex-1 overflow-hidden"
-      >
-        <div className="flex justify-between p-6 pb-2 shrink-0">
-          <TabsList>
-            {Object.values(PanelTab).map(tab => (
-              <TabsTrigger key={tab} value={tab}>
-                {tab}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <div className="flex items-center gap-1">
-            <Button className="p-3" variant={'ghost'} onClick={onClosePanel}>
-              <X className="h-4 w-4" />
-            </Button>
+      <PanelFindContext.Provider value={findContext}>
+        <Tabs
+          value={activeTab}
+          onValueChange={handleTabChange}
+          className="flex flex-col flex-1 overflow-hidden"
+        >
+          <div className="flex justify-between p-6 pb-2 shrink-0">
+            <TabsList>
+              {Object.values(PanelTab).map(tab => (
+                <TabsTrigger key={tab} value={tab}>
+                  {tab}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            <div className="flex items-center gap-1">
+              <Button className="p-3" variant={'ghost'} onClick={onClosePanel}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
           </div>
-        </div>
-        <CardContent className="flex-1 overflow-auto">
-          <TabsContent value={PanelTab.API}>
-            <ApiSection />
-          </TabsContent>
-          <TabsContent value={PanelTab.SWAGGER}>
-            <SwaggerSection />
-          </TabsContent>
-          <TabsContent value={PanelTab.SCENARIO}>
-            <ScenarioSection />
-          </TabsContent>
-          <TabsContent value={PanelTab.SETTING}>
-            <SettingSection />
-          </TabsContent>
-        </CardContent>
-      </Tabs>
-      <ScenarioDraftBar onTabChange={handleTabChange} />
-      {isFindOpen && <PanelFindBar {...findBarProps} />}
+          <CardContent className="flex-1 overflow-auto">
+            <TabsContent value={PanelTab.API}>
+              <ApiSection />
+            </TabsContent>
+            <TabsContent value={PanelTab.SWAGGER}>
+              <SwaggerSection />
+            </TabsContent>
+            <TabsContent value={PanelTab.SCENARIO}>
+              <ScenarioSection />
+            </TabsContent>
+            <TabsContent value={PanelTab.SETTING}>
+              <SettingSection />
+            </TabsContent>
+          </CardContent>
+        </Tabs>
+        <ScenarioDraftBar onTabChange={handleTabChange} />
+        {isFindOpen && <PanelFindBar {...findBarProps} />}
+      </PanelFindContext.Provider>
     </Card>
   );
 };

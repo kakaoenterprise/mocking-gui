@@ -3,6 +3,7 @@ import { ItemContent } from '@components/ui/Item';
 import { useHandlerStore } from '@store/useHandlerStore';
 
 import SearchFilterBar from './SearchFilterBar';
+import type { RefObject } from 'react';
 
 type APISearchProps = {
   defaultSearchValue?: string;
@@ -11,6 +12,8 @@ type APISearchProps = {
   onChangeMethodFilter: (value: string) => void;
   isActiveOnly: boolean;
   onToggleActiveOnly: () => void;
+  /** The API list, searched by the input's find controls. */
+  findScopeRef?: RefObject<HTMLElement | null>;
 };
 
 const APISearch = (props: APISearchProps) => {
@@ -21,6 +24,7 @@ const APISearch = (props: APISearchProps) => {
     onChangeMethodFilter,
     isActiveOnly,
     onToggleActiveOnly,
+    findScopeRef,
   } = props;
 
   const resetAllHandlerConfigs = useHandlerStore(state => state.resetAllHandlerConfigs);
@@ -41,6 +45,7 @@ const APISearch = (props: APISearchProps) => {
           value={defaultSearchValue}
           onChange={onChangeSearchValue}
           placeholder="Search APIs by method, name or url"
+          findScopeRef={findScopeRef}
         />
         <SearchFilterBar
           methodFilter={methodFilter}

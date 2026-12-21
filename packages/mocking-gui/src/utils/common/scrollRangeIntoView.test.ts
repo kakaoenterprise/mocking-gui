@@ -63,6 +63,21 @@ describe('scrollRangeIntoView', () => {
     expect(document.body.scrollTop).toBe(0);
   });
 
+  it('treats a match under a sticky header as hidden and centers it below the header', () => {
+    const { boundary, scroller, text } = setup();
+    scroller.scrollTop = 500;
+    // The header covers 100..180, so the match at 150 is hidden although it is in the box.
+    scrollRangeIntoView(createRange(150, text), boundary, { obscuredTop: 180 });
+    // Visible height 200 - 80 = 120. 150 - 180 - (120 - 20) / 2 = -80
+    expect(scroller.scrollTop).toBe(420);
+  });
+
+  it('leaves a match below the sticky header alone', () => {
+    const { boundary, scroller, text } = setup();
+    scrollRangeIntoView(createRange(200, text), boundary, { obscuredTop: 180 });
+    expect(scroller.scrollTop).toBe(0);
+  });
+
   it('does nothing when ranges have no layout API', () => {
     const { boundary, scroller, text } = setup();
     const range = document.createRange();
