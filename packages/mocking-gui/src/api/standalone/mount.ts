@@ -7,13 +7,6 @@ export interface MountOptions {
    * `<basePath>/s/<id>/...`.
    */
   basePath: string;
-  /**
-   * Other origins allowed to call the mounted server from a browser (e.g. an
-   * app served on another port). By default only the app's own origin may: the
-   * route lives on a developer's machine, and any website open in the same
-   * browser could otherwise change responses or read the request log.
-   */
-  allowedOrigins?: readonly string[];
 }
 
 const forbidden = (): Response =>
@@ -32,14 +25,16 @@ const hostOf = (origin: string): string | null => {
 
 /**
  * Whether a browser request comes from somewhere other than the app itself.
- * Requests without `Origin` (server code, test runners, same-origin GETs) pass.
- * The origin is compared with the hosts the request was addressed to, so an app
- * behind a dev proxy is still its own origin.
+ * Only the app's own pages may call the route: it lives on a developer's
+ * machine, and any website open in the same browser could otherwise change
+ * responses or read the request log. Requests without `Origin` (server code,
+ * test runners, same-origin GETs) pass. The origin is compared with the hosts
+ * the request was addressed to, so an app behind a dev proxy is still its own origin.
  */
-const isCrossOrigin = (request: Request, url: URL, allowed: readonly string[]): boolean => {
+const isCrossOrigin = (request: Request, url: URL): boolean => {
   const origin = request.headers.get('origin');
   if (origin === null) return request.headers.get('sec-fetch-site') === 'cross-site';
-  if (origin === url.origin || allowed.includes(origin)) return false;
+  if (origin === url.origin) return false;
 
   const host = hostOf(origin);
   if (host === null) return true;
@@ -59,7 +54,7 @@ const normalizeBasePath = (basePath: string): string => {
  */
 export const mountMockServer = (
   server: Pick<MockServer, 'handle'>,
-  { basePath, allowedOrigins = [] }: MountOptions,
+  { basePath }: MountOptions,
 ): ((request: Request) => Promise<Response>) => {
   const base = normalizeBasePath(basePath);
 
@@ -72,7 +67,7 @@ export const mountMockServer = (
       });
     }
 
-    if (isCrossOrigin(request, url, allowedOrigins)) return forbidden();
+    if (isCrossOrigin(request, url)) return forbidden();
 
     url.pathname = url.pathname.slice(base.length) || '/';
     const hasBody = request.method !== 'GET' && request.method !== 'HEAD';

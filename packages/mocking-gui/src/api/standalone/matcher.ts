@@ -5,15 +5,7 @@ import { toMswPath } from '../../utils/handler/pathParams';
 
 import type { EngineHandler, StandaloneHandler } from './types';
 
-/**
- * Same origin pattern as `splitOrigin` in `utils/handler/pathParams` (not exported
- * there): `scheme://host[:port]` (scheme may contain `*`) or a bare `*`.
- */
-const ORIGIN_PATTERN = /^(?:[a-z*][a-z0-9+.*-]*:\/\/[^/]*|\*)/i;
-
-/** Origin used only to turn route paths into absolute match patterns. */
-const PROBE_ORIGIN = 'http://mogu.local';
-
+/** Match results are kept per request target (method, origin and path). */
 const MATCH_CACHE_LIMIT = 5000;
 const NEAREST_LIMIT = 3;
 
@@ -24,14 +16,8 @@ export interface HandlerEntry {
   key: string;
   /** Lower-case handler method. `all` matches every request method. */
   method: string;
-  /** Handler url without its base, e.g. `/v1/products/:id`. */
-  path: string;
-  /**
-   * What the path was cut from: an origin (optionally with a base path), `*`, or
-   * `''` for a path-only handler url. Requests are rebuilt on it before the
-   * handler's own MSW matcher runs.
-   */
-  runBase: string;
+  /** The handler url as MSW matches it (literal colons escaped). */
+  pattern: string;
 }
 
 export interface HandlerMatch {
@@ -41,29 +27,19 @@ export interface HandlerMatch {
 
 export interface HandlerMatcher {
   entries: readonly HandlerEntry[];
-  /** First handler (in `mocks` order) whose method and route path match. */
-  match(method: string, pathname: string): HandlerMatch | null;
-  /** Looks an entry up by its exact key. */
+  /**
+   * First handler (in `mocks` order) whose method and url match the request, by
+   * the same rule MSW applies when the answer is built: the whole url, host
+   * included. A path-only handler url is matched on the request's own origin.
+   */
+  match(method: string, url: string): HandlerMatch | null;
+  /** Looks an entry up by its exact key. With duplicate keys the first handler wins, as in `match`. */
   byKey(key: string): HandlerEntry | null;
   /** Looks an entry up by key, then name, then description (exact match). */
   byRef(ref: string): HandlerEntry | null;
-  /** Up to three handler names whose route is closest to the given request. */
-  nearestByPath(method: string, pathname: string): string[];
   /** Up to three handler names whose key, name or description is closest to the text. */
   nearestByText(text: string): string[];
 }
-
-const splitBase = (url: string, baseUrl: string | undefined): [string, string] => {
-  if (baseUrl && baseUrl !== '*' && url.startsWith(baseUrl)) {
-    const base = baseUrl.replace(/\/+$/, '');
-    const rest = url.slice(base.length);
-    return [base, rest.startsWith('/') ? rest : `/${rest}`];
-  }
-
-  const origin = url.match(ORIGIN_PATTERN)?.[0] ?? '';
-  const rest = url.slice(origin.length);
-  return [origin, rest.startsWith('/') ? rest : `/${rest}`];
-};
 
 const toParams = (params: Record<string, unknown> | undefined): Record<string, string> => {
   const result: Record<string, string> = {};
@@ -73,27 +49,6 @@ const toParams = (params: Record<string, unknown> | undefined): Record<string, s
     else result[name] = '';
   }
   return result;
-};
-
-const segmentsOf = (path: string): string[] => path.split('?')[0].split('/').filter(Boolean);
-
-/**
- * Scores how close a handler route is to a request path. Matching leading
- * segments weigh most, a path parameter counts as a partial match.
- */
-const scorePath = (requestSegments: string[], handlerSegments: string[]): number => {
-  const length = Math.min(requestSegments.length, handlerSegments.length);
-  let score = 0;
-  let isPrefix = true;
-
-  for (let i = 0; i < length; i++) {
-    const handlerSegment = handlerSegments[i];
-    if (handlerSegment === requestSegments[i]) score += isPrefix ? 3 : 1;
-    else if (handlerSegment.startsWith(':')) score += isPrefix ? 1.5 : 0.5;
-    else isPrefix = false;
-  }
-
-  return score - Math.abs(requestSegments.length - handlerSegments.length) * 0.5;
 };
 
 const bigramsOf = (text: string): Map<string, number> => {
@@ -133,51 +88,48 @@ const topNames = (scored: { entry: HandlerEntry; score: number }[], minimum: num
     .slice(0, NEAREST_LIMIT)
     .map(item => item.entry.handler.name);
 
-export const createHandlerMatcher = (
-  mocks: readonly StandaloneHandler[],
-  baseUrl?: string,
-): HandlerMatcher => {
+export const createHandlerMatcher = (mocks: readonly StandaloneHandler[]): HandlerMatcher => {
   const entries: HandlerEntry[] = mocks.map((config, index) => {
     // Handler configs are only read, so the readonly input is safe in the engine's shape.
     const handler = config as EngineHandler;
-    const [runBase, path] = splitBase(handler.url, baseUrl);
     return {
       index,
       handler,
       key: getHandlerKey(handler),
       method: handler.method.toLowerCase(),
-      path,
-      runBase,
+      pattern: toMswPath(handler.url),
     };
   });
 
-  const patterns = entries.map(entry => PROBE_ORIGIN + toMswPath(entry.path));
-  const byKeyMap = new Map(entries.map(entry => [entry.key, entry]));
+  const byKeyMap = new Map<string, HandlerEntry>();
+  for (const entry of entries) {
+    if (!byKeyMap.has(entry.key)) byKeyMap.set(entry.key, entry);
+  }
   const cache = new Map<string, number>();
 
-  const matchEntry = (entry: HandlerEntry, probeUrl: URL): HandlerMatch | null => {
-    const result = matchRequestUrl(probeUrl, patterns[entry.index]);
+  const matchEntry = (entry: HandlerEntry, url: URL): HandlerMatch | null => {
+    const result = matchRequestUrl(url, entry.pattern, url.origin);
     return result.matches ? { entry, params: toParams(result.params) } : null;
   };
 
   return {
     entries,
 
-    match(method, pathname) {
+    match(method, rawUrl) {
+      const url = new URL(rawUrl);
       const requestMethod = method.toLowerCase();
-      const cacheKey = `${requestMethod} ${pathname}`;
-      const probeUrl = new URL(PROBE_ORIGIN + pathname);
+      const cacheKey = `${requestMethod} ${url.origin}${url.pathname}`;
 
       const cachedIndex = cache.get(cacheKey);
       if (cachedIndex !== undefined) {
-        return cachedIndex === -1 ? null : matchEntry(entries[cachedIndex], probeUrl);
+        return cachedIndex === -1 ? null : matchEntry(entries[cachedIndex], url);
       }
 
       if (cache.size >= MATCH_CACHE_LIMIT) cache.clear();
 
       for (const entry of entries) {
         if (entry.method !== 'all' && entry.method !== requestMethod) continue;
-        const match = matchEntry(entry, probeUrl);
+        const match = matchEntry(entry, url);
         if (match) {
           cache.set(cacheKey, entry.index);
           return match;
@@ -198,20 +150,6 @@ export const createHandlerMatcher = (
         entries.find(entry => entry.handler.name === ref) ??
         entries.find(entry => entry.handler.description === ref) ??
         null
-      );
-    },
-
-    nearestByPath(method, pathname) {
-      const requestMethod = method.toLowerCase();
-      const requestSegments = segmentsOf(pathname);
-      return topNames(
-        entries.map(entry => ({
-          entry,
-          score:
-            scorePath(requestSegments, segmentsOf(entry.path)) +
-            (entry.method === requestMethod ? 0.75 : 0),
-        })),
-        0.75,
       );
     },
 

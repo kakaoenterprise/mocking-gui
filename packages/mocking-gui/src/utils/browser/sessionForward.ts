@@ -1,8 +1,7 @@
 import { bypass, http, HttpResponse, passthrough } from 'msw';
 
-import { answerFromDecision, toParams } from '../../api/standalone/decision';
+import { answerFromDecision, indexByKey, toParams } from '../../api/standalone/decision';
 import { DECIDE_PATH, WHOAMI_PATH } from '../../api/standalone/types';
-import { getHandlerKey } from '../common/keys';
 import { toMswPath } from '../handler/pathParams';
 
 import type { MockDecision } from '../../api/standalone/types';
@@ -44,7 +43,7 @@ export const createSessionForwardHandlers = (
   endpoint: string,
 ): HttpHandler[] => {
   const target = `${trimEndpoint(endpoint)}${DECIDE_PATH}`;
-  const byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
+  const byKey = indexByKey(handlers);
 
   return handlers.map(handler =>
     http[handler.method](toMswPath(handler.url), async ({ request, params }) => {
@@ -70,7 +69,7 @@ export const createSessionForwardHandlers = (
         decision.kind === 'answer' && Object.keys(decision.params).length === 0
           ? { ...decision, params: toParams(params) }
           : decision,
-        key => byKey.get(key) ?? handler,
+        key => byKey.get(key),
         request,
       );
       return response ?? passthrough();

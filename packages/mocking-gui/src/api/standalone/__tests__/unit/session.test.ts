@@ -1,13 +1,14 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
+  answer,
+  ask,
   auto,
   BASE,
   call,
   handlers,
   manual,
-  MOCK_ORIGIN,
   openSession,
   productDetail,
   products,
@@ -19,61 +20,31 @@ import { getHandlerKey } from '../../../../utils/common/keys';
 import { createMockServer } from '../../server';
 
 import type { HandlerConfigOption } from '../../../../types/config';
+import type { LogEntry } from '../../types';
 
 const createServer = () => createMockServer({ mocks: handlers, scenarios });
 
-describe('standalone — session value', () => {
-  it('rejects a mock request without a session value', async () => {
-    const response = await call(createServer(), '/v1/products');
+const logOf = async (server: ReturnType<typeof createServer>, session: string) =>
+  (
+    (await (await call(server, `/__mogu/sessions/${session}/log`)).json()) as {
+      entries: LogEntry[];
+    }
+  ).entries;
 
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error: 'session_required' });
-  });
-
-  it('rejects an unknown session id', async () => {
-    const response = await call(createServer(), '/v1/products', { session: 'nope' });
+describe('session — unknown and missing sessions', () => {
+  it('answers unknown_session, not the real backend, when a handler matches', async () => {
+    const response = await answer(createServer(), 'nope', `${BASE}/v1/products`);
 
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({ error: 'unknown_session', session: 'nope' });
   });
 
-  it('reads the session id from the header, then from the cookie', async () => {
-    const server = createServer();
-    const basic = await openSession(server, { scenario: 'basic' });
-    const empty = await openSession(server, { scenario: 'empty-list' });
-
-    const byCookie = await call(server, '/v1/products', {
-      headers: { cookie: `theme=dark; mogu_session=${empty}` },
-    });
-    expect(await byCookie.json()).toEqual({ items: [] });
-
-    const headerWins = await call(server, '/v1/products', {
-      session: basic,
-      headers: { cookie: `mogu_session=${empty}` },
-    });
-    expect(await headerWins.json()).toEqual({ items: ['a', 'b'] });
-  });
-
-  it('serves requests without a session value from the default scenario', async () => {
-    const server = createMockServer({ mocks: handlers, scenarios, defaultScenario: 'empty-list' });
-
-    const response = await call(server, '/v1/products');
-    expect(await response.json()).toEqual({ items: [] });
-
-    const list: { id: string; scenario: string }[] = await (
-      await call(server, '/__mogu/sessions')
-    ).json();
-    expect(list).toEqual([expect.objectContaining({ id: 'default', scenario: 'empty-list' })]);
-  });
-
-  it('fails fast when the default scenario does not exist', () => {
-    expect(() => createMockServer({ mocks: handlers, scenarios, defaultScenario: 'x' })).toThrow(
-      /defaultScenario "x"/,
-    );
+  it('lets a request no handler matches through, whatever the session', async () => {
+    expect(await ask(createServer(), 'nope', `${BASE}/v1/unknown`)).toBeNull();
   });
 });
 
-describe('standalone — session isolation', () => {
+describe('session — isolation', () => {
   it('keeps concurrent sessions apart', async () => {
     const server = createServer();
     const basic = await openSession(server, { scenario: 'basic' });
@@ -82,7 +53,7 @@ describe('standalone — session isolation', () => {
     const results = await Promise.all(
       Array.from({ length: 40 }, async (_, index) => {
         const session = index % 2 === 0 ? basic : empty;
-        const response = await call(server, '/v1/products', { session });
+        const response = await answer(server, session, `${BASE}/v1/products`);
         const body: { items: string[] } = await response.json();
         return { session, count: body.items.length };
       }),
@@ -104,9 +75,9 @@ describe('standalone — session isolation', () => {
     expect((await call(server, `/__mogu/sessions/${source}`, { method: 'DELETE' })).status).toBe(
       204,
     );
-    expect((await call(server, '/v1/products', { session: source })).status).toBe(404);
+    expect((await answer(server, source, `${BASE}/v1/products`)).status).toBe(404);
 
-    const response = await call(server, '/v1/products', { session: copy });
+    const response = await answer(server, copy, `${BASE}/v1/products`);
     expect(await response.json()).toEqual({ items: [] });
 
     const detail: { scenario: string; configs: Record<string, unknown> } = await (
@@ -123,7 +94,7 @@ describe('standalone — session isolation', () => {
       configs: { [getHandlerKey(products)]: manual('error') },
     });
 
-    const response = await call(server, '/v1/products', { session });
+    const response = await answer(server, session, `${BASE}/v1/products`);
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ code: 'INTERNAL' });
   });
@@ -132,8 +103,7 @@ describe('standalone — session isolation', () => {
     const server = createServer();
     const session = await openSession(server, {});
 
-    const response = await call(server, '/v1/products', { session });
-    expect(response.status).toBe(501);
+    expect(await ask(server, session, `${BASE}/v1/products`)).toBeNull();
   });
 
   it('validates the session body', async () => {
@@ -168,18 +138,15 @@ describe('standalone — session isolation', () => {
   });
 });
 
-describe('standalone — responses', () => {
-  it('answers with the picked variant and names it in the headers', async () => {
+describe('session — answers', () => {
+  it('answers with the variant of the scenario', async () => {
     const server = createServer();
     const session = await openSession(server);
 
-    const response = await call(server, '/v1/products', { session });
+    const response = await answer(server, session, `${BASE}/v1/products`);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ items: ['a', 'b'] });
-    expect(response.headers.get('x-mogu-handler')).toBe('products-list');
-    expect(response.headers.get('x-mogu-variant')).toBe('ok');
-    expect(response.headers.get('x-mogu-source')).toBe('scenario');
   });
 
   it('passes path params and the query to an Auto handler', async () => {
@@ -194,11 +161,10 @@ describe('standalone — responses', () => {
     });
     const session = await openSession(server, { scenario: 'auto' });
 
-    const detail = await call(server, '/v1/products/agent-7', { session });
+    const detail = await answer(server, session, `${BASE}/v1/products/agent-7`);
     expect(await detail.json()).toEqual({ slug: 'agent-7' });
-    expect(detail.headers.get('x-mogu-variant')).toBe('auto');
 
-    const list = await call(server, '/v1/products?q=hello', { session });
+    const list = await answer(server, session, `${BASE}/v1/products?q=hello`);
     expect(await list.json()).toEqual({ q: 'hello' });
   });
 
@@ -206,10 +172,10 @@ describe('standalone — responses', () => {
     const server = createServer();
     const session = await openSession(server);
 
-    const compare = await call(server, '/v1/products:compare', { session });
+    const compare = await answer(server, session, `${BASE}/v1/products:compare`);
     expect(await compare.json()).toEqual({ compared: true });
 
-    const detail = await call(server, '/v1/products/compare', { session });
+    const detail = await answer(server, session, `${BASE}/v1/products/compare`);
     expect(await detail.json()).toEqual({ slug: 'compare' });
   });
 
@@ -217,7 +183,7 @@ describe('standalone — responses', () => {
     const server = createServer();
     const session = await openSession(server);
 
-    const response = await call(server, '/v1/terms', { session });
+    const response = await answer(server, session, `${BASE}/v1/terms`);
 
     expect(await response.text()).toBe('plain terms');
     expect(response.headers.get('content-type')).toContain('text/plain');
@@ -231,18 +197,17 @@ describe('standalone — responses', () => {
     });
 
     const startedAt = performance.now();
-    await call(server, '/v1/products', { session });
+    await answer(server, session, `${BASE}/v1/products`);
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(50);
   });
 
-  it('accepts a request body on a mocked POST', async () => {
+  it('answers a mocked POST', async () => {
     const server = createServer();
     const session = await openSession(server);
 
-    const response = await call(server, '/v1/runs', {
+    const response = await answer(server, session, `${BASE}/v1/runs`, {
       method: 'POST',
-      session,
       body: { product: 'agent-7' },
     });
 
@@ -250,90 +215,21 @@ describe('standalone — responses', () => {
     expect(await response.json()).toEqual({ id: 'run-1' });
   });
 
-  it('counts the requests of a session', async () => {
+  it('counts the requests a handler matched, passed through included', async () => {
     const server = createServer();
-    const session = await openSession(server);
+    const session = await openSession(server, { scenario: 'empty-list' });
 
-    await call(server, '/v1/products', { session });
-    await call(server, '/v1/unknown', { session });
+    await answer(server, session, `${BASE}/v1/products`);
+    await ask(server, session, `${BASE}/v1/products/off`);
+    await ask(server, session, `${BASE}/v1/unknown`);
 
     const detail: { requests: number } = await (
       await call(server, `/__mogu/sessions/${session}`)
     ).json();
     expect(detail.requests).toBe(2);
   });
-});
 
-describe('standalone — unmocked requests', () => {
-  it('answers 501 with the nearest handlers when no handler matches', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-
-    const response = await call(server, '/v1/product', { session });
-
-    expect(response.status).toBe(501);
-    expect(response.headers.get('x-mogu-source')).toBe('unhandled');
-    const body: { nearest: string[] } = await response.json();
-    expect(body).toMatchObject({
-      error: 'not_mocked',
-      method: 'GET',
-      path: '/v1/product',
-      reason: 'no_handler',
-    });
-    expect(body.nearest.length).toBeGreaterThan(0);
-    expect(body.nearest.length).toBeLessThanOrEqual(3);
-  });
-
-  it('ranks the handler with the longest shared path first', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-
-    const response = await call(server, '/v1/runs/trial-usage/extra', { session });
-
-    const body: { nearest: string[] } = await response.json();
-    expect(body.nearest[0]).toBe('Trial usage — GET /v1/runs/trial-usage');
-  });
-
-  it('answers 501 when the matched handler is off', async () => {
-    const server = createServer();
-    const session = await openSession(server, { scenario: 'empty-list' });
-
-    const response = await call(server, '/v1/products/agent-7', { session });
-
-    expect(response.status).toBe(501);
-    expect(await response.json()).toMatchObject({
-      reason: 'inactive',
-      nearest: [productDetail.name],
-    });
-  });
-
-  it('answers 501 when the picked variant does not exist', async () => {
-    const server = createServer();
-    const session = await openSession(server, {
-      configs: { [getHandlerKey(products)]: manual('gone') },
-    });
-
-    const response = await call(server, '/v1/products', { session });
-
-    expect(response.status).toBe(501);
-    expect(await response.json()).toMatchObject({ reason: 'variant_missing' });
-  });
-
-  it('answers 501 for a Swagger config', async () => {
-    const server = createServer();
-    const session = await openSession(server, {
-      configs: {
-        [getHandlerKey(products)]: { active: true, type: HandlerType.SWAGGER, variant: '200' },
-      },
-    });
-
-    const response = await call(server, '/v1/products', { session });
-
-    expect(response.status).toBe(501);
-    expect(await response.json()).toMatchObject({ reason: 'swagger_unsupported' });
-  });
-
-  it('turns an error thrown by a response function into a 500', async () => {
+  it('lets an error thrown by a response function reach the caller', async () => {
     const broken: HandlerConfigOption = {
       name: 'Broken',
       url: `${BASE}/v1/broken`,
@@ -347,62 +243,174 @@ describe('standalone — unmocked requests', () => {
       scenarios: [scenarioOf('broken', [[broken, auto()]])],
     });
     const session = await openSession(server, { scenario: 'broken' });
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const response = await call(server, '/v1/broken', { session });
-    errorSpy.mockRestore();
-
-    expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({ error: 'handler_error', message: 'boom' });
+    await expect(ask(server, session, `${BASE}/v1/broken`, { handlers: [broken] })).rejects.toThrow(
+      'boom',
+    );
   });
 });
 
-describe('standalone — handler url bases', () => {
-  const variants = [{ name: 'ok', status: 200, body: { ok: true } }];
-  const pick = (handler: HandlerConfigOption) => scenarioOf('s', [[handler, manual('ok')]]);
+describe('session — passthrough', () => {
+  const reasonOf = (server: ReturnType<typeof createServer>, session: string, url: string) =>
+    server.decide({ method: 'GET', url }, session);
 
-  it('matches a wildcard-origin handler', async () => {
-    const handler: HandlerConfigOption = {
+  it('passes through, and records why, when the handler is off', async () => {
+    const server = createServer();
+    const session = await openSession(server, { scenario: 'empty-list' });
+
+    expect(reasonOf(server, session, `${BASE}/v1/products/agent-7`)).toEqual({
+      kind: 'passthrough',
+      reason: 'inactive',
+    });
+    expect(await logOf(server, session)).toEqual([
+      expect.objectContaining({
+        handler: productDetail.name,
+        source: 'passthrough',
+        variant: null,
+        status: null,
+      }),
+    ]);
+  });
+
+  it('passes through when the stored variant does not exist or the config is Swagger', async () => {
+    const server = createServer();
+    const missing = await openSession(server, {
+      configs: { [getHandlerKey(products)]: manual('gone') },
+    });
+    const swagger = await openSession(server, {
+      configs: {
+        [getHandlerKey(products)]: { active: true, type: HandlerType.SWAGGER, variant: '200' },
+      },
+    });
+
+    expect(reasonOf(server, missing, `${BASE}/v1/products`)).toMatchObject({
+      reason: 'variant_missing',
+    });
+    expect(reasonOf(server, swagger, `${BASE}/v1/products`)).toMatchObject({
+      reason: 'swagger_unsupported',
+    });
+  });
+
+  it('does not record a request no handler matches', async () => {
+    const server = createServer();
+    const session = await openSession(server);
+
+    expect(reasonOf(server, session, `${BASE}/v1/product`)).toEqual({
+      kind: 'passthrough',
+      reason: 'no_handler',
+    });
+    expect(await logOf(server, session)).toEqual([]);
+  });
+});
+
+describe('session — url matching', () => {
+  const variants = [{ name: 'ok', status: 200, body: { ok: true } }];
+  const on = (...picked: HandlerConfigOption[]) =>
+    scenarioOf(
+      's',
+      picked.map(handler => [handler, manual('ok')] as const),
+    );
+  const serve = async (mocks: HandlerConfigOption[]) => {
+    const server = createMockServer({ mocks, scenarios: [on(...mocks)] });
+    return { server, session: await openSession(server, { scenario: 's' }) };
+  };
+
+  it('matches a wildcard-origin handler on any host', async () => {
+    const wild: HandlerConfigOption = {
       name: 'wild',
       url: '*/v1/wild/:id',
       method: 'get',
       responseVariants: variants,
     };
-    const server = createMockServer({ mocks: [handler], scenarios: [pick(handler)] });
-    const session = await openSession(server, { scenario: 's' });
+    const { server, session } = await serve([wild]);
 
-    expect((await call(server, '/v1/wild/1', { session })).status).toBe(200);
+    const response = await answer(server, session, 'https://any.example.org/v1/wild/1', {
+      handlers: [wild],
+    });
+    expect(response.status).toBe(200);
   });
 
-  it('matches a path-only handler', async () => {
-    const handler: HandlerConfigOption = {
+  it('matches a path-only handler on the request origin', async () => {
+    const relative: HandlerConfigOption = {
       name: 'relative',
       url: '/v1/relative',
       method: 'get',
       responseVariants: variants,
     };
-    const server = createMockServer({ mocks: [handler], scenarios: [pick(handler)] });
-    const session = await openSession(server, { scenario: 's' });
+    const { server, session } = await serve([relative]);
 
-    expect((await call(server, '/v1/relative', { session })).status).toBe(200);
+    const response = await answer(server, session, 'http://localhost:3000/v1/relative', {
+      handlers: [relative],
+    });
+    expect(response.status).toBe(200);
   });
 
-  it('strips a base path given as baseUrl', async () => {
-    const handler: HandlerConfigOption = {
-      name: 'prefixed',
-      url: `${BASE}/api/v1/prefixed`,
+  it('decides each host by its own handler when two hosts share a path', async () => {
+    const a: HandlerConfigOption = {
+      name: 'a users',
+      url: 'https://a.example.com/users',
+      method: 'get',
+      responseVariants: [{ name: 'ok', status: 200, body: { host: 'a' } }],
+    };
+    const b: HandlerConfigOption = {
+      name: 'b users',
+      url: 'https://b.example.com/users',
+      method: 'get',
+      responseVariants: [{ name: 'ok', status: 200, body: { host: 'b' } }],
+    };
+    const { server, session } = await serve([a, b]);
+
+    const fromB = await answer(server, session, 'https://b.example.com/users', {
+      handlers: [a, b],
+    });
+    expect(await fromB.json()).toEqual({ host: 'b' });
+  });
+
+  it('does not decide for another host with a host-wildcard handler, nor spend its pick', async () => {
+    const sub: HandlerConfigOption = {
+      name: 'sub users',
+      url: 'https://*.example.com/users',
       method: 'get',
       responseVariants: variants,
     };
-    const server = createMockServer({
-      mocks: [handler],
-      scenarios: [pick(handler)],
-      baseUrl: `${BASE}/api`,
+    const { server, session } = await serve([sub]);
+    await call(server, `/__mogu/sessions/${session}/picks`, {
+      method: 'POST',
+      body: { handler: 'sub users', response: { status: 503 }, times: 1 },
     });
-    const session = await openSession(server, { scenario: 's' });
 
-    expect((await call(server, '/v1/prefixed', { session })).status).toBe(200);
-    expect((await call(server, '/api/v1/prefixed', { session })).status).toBe(501);
+    expect(await ask(server, session, 'https://other.org/users', { handlers: [sub] })).toBeNull();
+
+    const response = await answer(server, session, 'https://api.example.com/users', {
+      handlers: [sub],
+    });
+    expect(response.status).toBe(503);
+  });
+
+  it('builds the answer with the first handler when two share a method and url', async () => {
+    const first: HandlerConfigOption = {
+      name: 'Users list',
+      url: `${BASE}/users`,
+      method: 'get',
+      responseVariants: [{ name: 'Ok', status: 200, body: { items: [1] } }],
+    };
+    const second: HandlerConfigOption = {
+      name: 'Users empty',
+      url: `${BASE}/users`,
+      method: 'get',
+      responseVariants: [{ name: 'Empty', status: 200, body: { items: [] } }],
+    };
+    const server = createMockServer({ mocks: [first, second] });
+    const session = await openSession(server, {});
+    await call(server, `/__mogu/sessions/${session}/picks`, {
+      method: 'POST',
+      body: { handler: 'Users list', variant: 'Ok' },
+    });
+
+    const response = await answer(server, session, `${BASE}/users`, {
+      handlers: [first, second],
+    });
+    expect(await response.json()).toEqual({ items: [1] });
   });
 
   it('matches every method for an "all" handler and only its own method otherwise', async () => {
@@ -412,21 +420,24 @@ describe('standalone — handler url bases', () => {
       method: 'all',
       responseVariants: variants,
     };
-    const server = createMockServer({
-      mocks: [any, ...handlers],
-      scenarios: [pick(any)],
-    });
+    const server = createMockServer({ mocks: [any, ...handlers], scenarios: [on(any)] });
     const session = await openSession(server, { scenario: 's' });
+    const all = [any, ...handlers];
 
-    expect((await call(server, '/v1/any', { session, method: 'PUT' })).status).toBe(200);
-    expect((await call(server, '/v1/any', { session, method: 'DELETE' })).status).toBe(200);
-
-    const wrongMethod = await call(server, '/v1/products', { session, method: 'DELETE' });
-    expect(await wrongMethod.json()).toMatchObject({ reason: 'no_handler' });
+    expect(
+      (await answer(server, session, `${BASE}/v1/any`, { method: 'PUT', handlers: all })).status,
+    ).toBe(200);
+    expect(
+      (await answer(server, session, `${BASE}/v1/any`, { method: 'DELETE', handlers: all })).status,
+    ).toBe(200);
+    expect(server.decide({ method: 'DELETE', url: `${BASE}/v1/products` }, session)).toEqual({
+      kind: 'passthrough',
+      reason: 'no_handler',
+    });
   });
 });
 
-describe('standalone — control API', () => {
+describe('session — control API', () => {
   it('reports health, handlers and scenarios', async () => {
     const server = createServer();
     await openSession(server);
@@ -443,7 +454,7 @@ describe('standalone — control API', () => {
       name: products.name,
       description: 'products-list',
       method: 'GET',
-      path: '/v1/products',
+      url: `${BASE}/v1/products`,
       key: getHandlerKey(products),
       variants: ['ok', 'empty', 'error'],
       auto: true,
@@ -472,60 +483,14 @@ describe('standalone — control API', () => {
       scenario: 'basic',
       header: { name: 'x-mogu-session', value: created.id },
       cookie: { name: 'mogu_session', value: created.id },
-      urlPrefix: `/s/${created.id}`,
     });
   });
 
-  it('answers 404 for an unknown control path and 405 for a wrong method', async () => {
+  it('answers 404 for an unknown control path, a mock path, and 405 for a wrong method', async () => {
     const server = createServer();
 
     expect((await call(server, '/__mogu/nope')).status).toBe(404);
+    expect((await call(server, '/v1/products')).status).toBe(404);
     expect((await call(server, '/__mogu/handlers', { method: 'POST', body: {} })).status).toBe(405);
-  });
-});
-
-describe('standalone — CORS', () => {
-  it('allows the calling origin on every response', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-
-    const response = await call(server, '/v1/products', {
-      session,
-      headers: { origin: 'http://127.0.0.1:3100' },
-    });
-
-    expect(response.headers.get('access-control-allow-origin')).toBe('http://127.0.0.1:3100');
-    expect(response.headers.get('access-control-allow-credentials')).toBe('true');
-    expect(response.headers.get('access-control-expose-headers')).toBe('*');
-    expect(response.headers.get('vary')).toContain('Origin');
-  });
-
-  it('answers a preflight without touching the session', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-
-    const response = await server.handle(
-      new Request(`${MOCK_ORIGIN}/v1/runs`, {
-        method: 'OPTIONS',
-        headers: {
-          origin: 'http://127.0.0.1:3100',
-          'access-control-request-method': 'POST',
-          'access-control-request-headers': 'content-type,x-mogu-session',
-        },
-      }),
-    );
-
-    expect(response.status).toBe(204);
-    expect(response.headers.get('access-control-allow-origin')).toBe('http://127.0.0.1:3100');
-    expect(response.headers.get('access-control-allow-methods')).toBe('POST');
-    expect(response.headers.get('access-control-allow-headers')).toBe(
-      'content-type,x-mogu-session',
-    );
-    expect(response.headers.get('access-control-max-age')).toBe('600');
-
-    const detail: { requests: number } = await (
-      await call(server, `/__mogu/sessions/${session}`)
-    ).json();
-    expect(detail.requests).toBe(0);
   });
 });

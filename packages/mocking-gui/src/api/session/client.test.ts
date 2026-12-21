@@ -6,6 +6,7 @@ import { HandlerType } from '../../types/handler';
 import { getHandlerKey } from '../../utils/common/keys';
 import { defineRegistry, defineScenario } from '../scenario';
 import { createMockServer, mountMockServer } from '../standalone';
+import { answerFromDecision } from '../standalone/decision';
 
 import type { HandlerConfigOption } from '../../types/config';
 import type { Scenario } from '../../types/handler';
@@ -42,7 +43,9 @@ const setup = () => {
   const route = mountMockServer(server, { basePath: '/mogu' });
   const fetchIntoApp: typeof fetch = (input, init) => route(new Request(input, init));
   const ask = async (id: string) => {
-    const response = await server.respond(new Request(`${API}/user/1`), id);
+    const request = new Request(`${API}/user/1`);
+    const decision = server.decide({ method: 'GET', url: request.url }, id);
+    const response = await answerFromDecision(decision, () => user, request);
     return response ? response.status : null;
   };
   return { server, fetchIntoApp, ask };

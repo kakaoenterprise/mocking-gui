@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
-import { BASE, productDetail, products } from './testkit.test.util';
+import { answer, ask, BASE, productDetail, products } from './testkit.test.util';
 import { HandlerType } from '../../../../types/handler';
 import { getHandlerKey } from '../../../../utils/common/keys';
 import { createMockServer, mountMockServer } from '../../index';
@@ -19,11 +19,10 @@ const scenario = (id: string, variant: string): Scenario => ({
   },
 });
 
-const setup = (options: { baseUrl?: string } = {}) => {
+const setup = () => {
   const server = createMockServer({
     mocks: [products, productDetail],
     scenarios: [scenario('ok', 'ok'), scenario('error', 'error')],
-    ...options,
   });
   const route = mountMockServer(server, { basePath: '/mogu' });
   const createSession = async (name: string): Promise<string> => {
@@ -49,14 +48,12 @@ describe('mountMockServer', () => {
     expect(JSON.stringify(await response.json())).toContain('products-list');
   });
 
-  it('serves mock requests under the session path prefix', async () => {
+  it('does not answer mock requests itself, only decides them', async () => {
     const { route, createSession } = setup();
     const id = await createSession('error');
 
-    const response = await route(new Request(`${APP}/mogu/s/${id}/v1/products`));
-
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ code: 'INTERNAL' });
+    expect((await route(new Request(`${APP}/mogu/v1/products`))).status).toBe(404);
+    expect((await route(new Request(`${APP}/mogu/s/${id}/v1/products`))).status).toBe(404);
   });
 
   it('accepts a base path with a trailing slash or without the leading one', async () => {
@@ -76,56 +73,23 @@ describe('mountMockServer', () => {
   });
 });
 
-describe('MockServer.respond', () => {
-  it('answers an absolute backend url for the session', async () => {
+describe('mounted sessions', () => {
+  it('decides an absolute backend url for a session made through the route', async () => {
     const { server, createSession } = setup();
     const id = await createSession('error');
+    const mocks = [products, productDetail];
 
-    const response = await server.respond(new Request(`${BASE}/v1/products?q=1`), id);
+    const response = await answer(server, id, `${BASE}/v1/products?q=1`, { handlers: mocks });
 
-    expect(response?.status).toBe(500);
-    expect(await response?.json()).toEqual({ code: 'INTERNAL' });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ code: 'INTERNAL' });
+    expect(await ask(server, id, `${BASE}/v1/products/abc`, { handlers: mocks })).toBeNull();
   });
 
-  it('resolves to null when the session has the handler off or no handler matches', async () => {
-    const { server, createSession } = setup();
-    const id = await createSession('ok');
-
-    expect(await server.respond(new Request(`${BASE}/v1/products/abc`), id)).toBeNull();
-    expect(await server.respond(new Request(`${BASE}/v1/unknown`), id)).toBeNull();
-  });
-
-  it('does not answer a request to another host that only shares the path', async () => {
-    const { server, createSession } = setup();
-    const id = await createSession('ok');
-
-    expect(
-      await server.respond(new Request('https://other.example.com/v1/products'), id),
-    ).toBeNull();
-  });
-
-  it('matches below baseUrl when the server was created with one', async () => {
-    const { server, createSession } = setup({ baseUrl: `${BASE}/v1` });
-    const id = await createSession('ok');
-
-    const response = await server.respond(new Request(`${BASE}/v1/products`), id);
-
-    expect(await response?.json()).toEqual({ items: ['a', 'b'] });
-  });
-
-  it('answers with unknown_session when a handler matches but the session is gone', async () => {
-    const { server } = setup();
-
-    const response = await server.respond(new Request(`${BASE}/v1/products`), 'gone');
-
-    expect(response?.status).toBe(404);
-    expect(((await response?.json()) as { error: string }).error).toBe('unknown_session');
-  });
-
-  it('records the request in the session log', async () => {
+  it('records the decision in the log the route serves', async () => {
     const { server, route, createSession } = setup();
     const id = await createSession('ok');
-    await server.respond(new Request(`${BASE}/v1/products`), id);
+    server.decide({ method: 'GET', url: `${BASE}/v1/products` }, id);
 
     const log = await route(new Request(`${APP}/mogu/__mogu/sessions/${id}/log`));
 
@@ -145,7 +109,7 @@ describe('MockServer.respond', () => {
         }),
       );
 
-    it('rejects a call from another website without CORS headers', async () => {
+    it('rejects a call from another website', async () => {
       const { route, server } = setup();
 
       const response = await post({ origin: 'https://evil.example' }, route);
@@ -213,16 +177,6 @@ describe('MockServer.respond', () => {
       const { route } = setup();
 
       expect((await post({}, route)).status).toBe(201);
-    });
-
-    it('accepts an origin listed in allowedOrigins', async () => {
-      const { server } = setup();
-      const route = mountMockServer(server, {
-        basePath: '/mogu',
-        allowedOrigins: ['http://localhost:3001'],
-      });
-
-      expect((await post({ origin: 'http://localhost:3001' }, route)).status).toBe(201);
     });
   });
 });

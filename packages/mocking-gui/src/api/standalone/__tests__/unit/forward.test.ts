@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { BASE, call, handlers, openSession, scenarios } from './testkit.test.util';
+import { answerFromDecision } from '../../decision';
 import { createMockServer } from '../../index';
 
 /**
@@ -190,13 +191,15 @@ describe('POST /__mogu/decide', () => {
   });
 });
 
-describe('respond() in the same process', () => {
+describe('answerFromDecision', () => {
   it('does not consume the request it lets through', async () => {
     const server = setup();
     const id = await openSession(server, {});
     const request = new Request(`${BASE}/v1/runs`, { method: 'POST', body: '{"a":1}' });
 
-    expect(await server.respond(request, id)).toBeNull();
+    const decision = server.decide({ method: 'POST', url: request.url }, id);
+
+    expect(await answerFromDecision(decision, () => undefined, request)).toBeNull();
     expect(request.bodyUsed).toBe(false);
     expect(await request.text()).toBe('{"a":1}');
   });

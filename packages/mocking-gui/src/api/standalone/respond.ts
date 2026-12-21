@@ -5,7 +5,7 @@ import { HandlerType } from '../../types/handler';
 import { getVariantKey } from '../../utils/common/keys';
 import { createManualHandler } from '../../utils/handler/convertToMsw';
 
-import type { Decision } from './session';
+import type { Rule } from './session';
 import type { DecidedAnswer, EngineHandler, InlineResponse, UnmockedReason } from './types';
 import type { HandlerState, StoredHandlerVariants } from '../../types/handler';
 import type { HttpHandler, JsonBodyType } from 'msw';
@@ -15,9 +15,9 @@ import type { HttpHandler, JsonBodyType } from 'msw';
  *
  * - `planAnswer` runs where the session lives. It only reads the session and the
  *   handler definition, never the request, and its result is plain JSON.
- * - `buildAnswer` runs where the request is (the standalone server, the server
- *   render, the page's worker) and turns that plan into a response with the
- *   handler's own MSW converter.
+ * - `buildAnswer` runs where the request is (the server render's interceptor,
+ *   the page's worker) and turns that plan into a response with the handler's
+ *   own MSW converter.
  */
 
 export type Delay = StoredHandlerVariants['delay'];
@@ -44,29 +44,21 @@ const unmocked = (reason: UnmockedReason): Plan => ({ kind: 'unmocked', reason }
 const withDelay = (delay: Delay | undefined) => (delay !== undefined ? { delay } : {});
 
 /**
- * Settles which answer one request gets: the answering rule if there is one,
- * otherwise the session's stored config, with the decided delay. A handler that
- * is off, has no usable variant or is a Swagger config gets no answer.
+ * Settles which answer one request gets: the rule's answer and delay if a rule
+ * applies (the stored delay does not), otherwise the session's stored config. A
+ * handler that is off, has no usable variant or is a Swagger config gets no answer.
  */
 export const planAnswer = (
   handler: EngineHandler,
   stored: StoredHandlerVariants | undefined,
-  decision: Decision,
+  rule: Rule | null,
 ): Plan => {
-  const ruleDelay = decision.delayRule?.delay;
-  const ruleAnswer = decision.answerRule?.answer;
-
-  if (ruleAnswer) {
-    // A named variant or Auto picked by a rule answers at once unless a rule delays it.
-    const delay =
-      ruleAnswer.kind === 'variant' || ruleAnswer.kind === 'auto' ? (ruleDelay ?? 0) : ruleDelay;
-    return { kind: 'answer', answer: ruleAnswer, ...withDelay(delay) };
-  }
+  if (rule) return { kind: 'answer', answer: rule.answer, ...withDelay(rule.delay) };
 
   if (!stored?.active) return unmocked('inactive');
   if (stored.type === HandlerType.SWAGGER) return unmocked('swagger_unsupported');
 
-  const delay = ruleDelay ?? stored.delay;
+  const { delay } = stored;
 
   if (stored.type === HandlerType.MANUAL) {
     const variant = handler.responseVariants?.find(

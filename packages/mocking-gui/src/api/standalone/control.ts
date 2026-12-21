@@ -97,16 +97,10 @@ export const createControlApi = ({
     id: rule.id,
     key: rule.key,
     handler: matcher.byKey(rule.key)?.handler.name ?? null,
-    kind: rule.answer?.kind ?? 'delay',
-    ...(rule.answer?.kind === 'variant' ? { variant: rule.answer.variant } : {}),
-    ...(rule.answer?.kind === 'response' ? { response: rule.answer.response } : {}),
+    kind: rule.answer.kind,
+    ...(rule.answer.kind === 'variant' ? { variant: rule.answer.variant } : {}),
+    ...(rule.answer.kind === 'response' ? { response: rule.answer.response } : {}),
     ...(rule.delay !== undefined ? { delay: rule.delay } : {}),
-    ...(rule.after
-      ? {
-          after: matcher.byKey(rule.after.key)?.handler.name ?? rule.after.key,
-          armed: rule.after.armed,
-        }
-      : {}),
     ...(rule.times !== undefined ? { times: rule.times, remaining: rule.remaining } : {}),
   });
 
@@ -123,7 +117,6 @@ export const createControlApi = ({
     scenario: session.scenario,
     header: { name: SESSION_HEADER, value: session.id },
     cookie: { name: SESSION_COOKIE, value: session.id },
-    urlPrefix: `/s/${session.id}`,
   });
 
   const createSession = async (request: Request): Promise<Response> => {
@@ -207,7 +200,7 @@ export const createControlApi = ({
         key: handlerRef ? requireHandler(matcher, handlerRef).key : undefined,
         screen: url.searchParams.get('screen') ?? undefined,
       });
-      return json({ entries, pending: session.pending, lastSeq: session.lastSeq });
+      return json({ entries, lastSeq: session.lastSeq });
     }
 
     if (action === 'wait') {
@@ -247,11 +240,11 @@ export const createControlApi = ({
     if (resource === 'handlers' && id === undefined) {
       if (method !== 'GET') throw methodNotAllowed(method);
       return json(
-        matcher.entries.map(({ handler, key, path }) => ({
+        matcher.entries.map(({ handler, key }) => ({
           name: handler.name,
           description: handler.description ?? null,
           method: handler.method.toUpperCase(),
-          path,
+          url: handler.url,
           key,
           variants: (handler.responseVariants ?? []).map(getVariantKey),
           auto: Boolean(handler.respond ?? handler.responseVariantsFn),

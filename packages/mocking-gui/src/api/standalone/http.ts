@@ -51,27 +51,6 @@ export const readJsonObject = async (request: Request): Promise<Record<string, u
   return parsed;
 };
 
-/**
- * Sets headers on a response. Responses built in this process have mutable
- * headers; an immutable one (e.g. returned by `fetch`) is re-wrapped instead.
- */
-export const setHeaders = (response: Response, values: Record<string, string>): Response => {
-  if (response.type === 'error') return response;
-
-  try {
-    for (const [name, value] of Object.entries(values)) response.headers.set(name, value);
-    return response;
-  } catch {
-    const headers = new Headers(response.headers);
-    for (const [name, value] of Object.entries(values)) headers.set(name, value);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  }
-};
-
 /** Reads one cookie value from a `Cookie` request header. */
 export const readCookie = (header: string | null, name: string): string | null => {
   if (!header) return null;

@@ -6,7 +6,7 @@ import type { NewRule, RuleAnswer } from './session';
 import type { InlineResponse } from './types';
 
 const ANSWER_FIELDS = ['variant', 'auto', 'response', 'fail'] as const;
-const PICK_FIELDS: readonly string[] = ['handler', ...ANSWER_FIELDS, 'delay', 'after', 'times'];
+const PICK_FIELDS: readonly string[] = ['handler', ...ANSWER_FIELDS, 'delay', 'times'];
 const RESPONSE_FIELDS: readonly string[] = ['status', 'headers', 'body', 'text'];
 
 const invalid = (message: string, extra: Record<string, unknown> = {}) =>
@@ -129,21 +129,21 @@ export const parsePick = (body: Record<string, unknown>, matcher: HandlerMatcher
   const entry = requireHandler(matcher, body.handler);
   const delay = parseDelay(body.delay);
   const times = parseTimes(body.times);
-  const after = body.after === undefined ? undefined : requireHandler(matcher, body.after);
 
   const given = ANSWER_FIELDS.filter(field => body[field] !== undefined);
-  if (given.length > 1) {
-    throw invalid(`Give only one of ${ANSWER_FIELDS.join(', ')} (got ${given.join(', ')}).`);
-  }
-  if (given.length === 0 && delay === undefined) {
-    throw invalid(`Give one of ${ANSWER_FIELDS.join(', ')}, or "delay" alone.`);
+  if (given.length !== 1) {
+    throw invalid(
+      given.length === 0
+        ? `Give one of ${ANSWER_FIELDS.join(', ')}. "delay" and "times" qualify that answer.`
+        : `Give only one of ${ANSWER_FIELDS.join(', ')} (got ${given.join(', ')}).`,
+      { allowed: PICK_FIELDS },
+    );
   }
 
   return {
     key: entry.key,
-    answer: given.length === 1 ? parseAnswer(body, given[0], entry) : null,
+    answer: parseAnswer(body, given[0], entry),
     ...(delay !== undefined ? { delay } : {}),
-    ...(after ? { after: { key: after.key, armed: false } } : {}),
     ...(times !== undefined ? { times, remaining: times } : {}),
   };
 };

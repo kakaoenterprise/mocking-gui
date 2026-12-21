@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vitest';
 
 import { defineRegistry, defineScenario } from '../../../scenario';
 import { createMockServer } from '../../server';
+import { answer, openSession } from '../unit/testkit.test.util';
 
 import type { HandlerConfigOption, ReadonlyHandlerConfig } from '../../../../types/config';
 
-const ORIGIN = 'http://mock.test';
+const ORIGIN = 'http://localhost:3000';
 
 /**
  * `createMockServer` takes the collections `MockingConfig.mocks` takes, so one
@@ -29,10 +30,12 @@ describe('createMockServer mocks input', () => {
     const server = createMockServer({
       mocks: registry.handlers,
       scenarios: [defineScenario('empty list', [registry.pick('Users', 'Empty')])],
-      defaultScenario: 'empty-list',
     });
+    const session = await openSession(server, { scenario: 'empty-list' });
 
-    const response = await server.handle(new Request(`${ORIGIN}/api/users`));
+    const response = await answer(server, session, `${ORIGIN}/api/users`, {
+      handlers: registry.handlers,
+    });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual([]);
   });

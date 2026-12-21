@@ -8,7 +8,6 @@ export type {
   LogEntry,
   MockDecision,
   MockServer,
-  MockServerAddress,
   MockServerOptions,
   PickBody,
   RespondInfo,

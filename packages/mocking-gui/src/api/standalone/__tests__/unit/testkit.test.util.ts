@@ -1,9 +1,10 @@
 import { HandlerType } from '../../../../types/handler';
 import { getHandlerKey } from '../../../../utils/common/keys';
+import { answerFromDecision, indexByKey } from '../../decision';
 
 import type { HandlerConfigOption } from '../../../../types/config';
 import type { Scenario, StoredHandlerVariants } from '../../../../types/handler';
-import type { MockServer } from '../../types';
+import type { MockServer, StandaloneHandler } from '../../types';
 
 /**
  * Shared fixtures for the standalone tests. The file name carries `.test.` so
@@ -13,8 +14,8 @@ import type { MockServer } from '../../types';
 
 export const BASE = 'https://api.example.com';
 
-/** Host the tests call. It differs from `BASE` on purpose: the server must not care. */
-export const MOCK_ORIGIN = 'http://mock.test';
+/** Origin of the app that mounts the mock server: control API calls go there. */
+export const MOCK_ORIGIN = 'http://app.test';
 
 export const products: HandlerConfigOption = {
   name: 'Product list — GET /v1/products',
@@ -157,7 +158,7 @@ export interface CallInit {
   body?: unknown;
 }
 
-/** Sends one request through `handle()`, without a socket. */
+/** Sends one control API request through `handle()`, without a socket. */
 export const call = (server: MockServer, path: string, init: CallInit = {}): Promise<Response> => {
   const headers = new Headers(init.headers);
   if (init.session) headers.set('x-mogu-session', init.session);
@@ -183,4 +184,51 @@ export const openSession = async (
   }
   const created: { id: string } = await response.json();
   return created.id;
+};
+
+export interface AskInit {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  origin?: 'browser' | 'server';
+  /** Handlers the caller builds answers with. Defaults to `handlers`. */
+  handlers?: readonly StandaloneHandler[];
+}
+
+/**
+ * Sends one app request the way the server render and the page do: the session
+ * decides from the method and url, and the answer is built here with the
+ * caller's own handlers. Resolves to `null` when the request goes to the real backend.
+ */
+export const ask = (
+  server: MockServer,
+  session: string,
+  url: string,
+  init: AskInit = {},
+): Promise<Response | null> => {
+  const method = init.method ?? 'GET';
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined) headers.set('content-type', 'application/json');
+  const request = new Request(url, {
+    method,
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  const index = indexByKey(init.handlers ?? handlers);
+  const decision = server.decide({ method, url, origin: init.origin }, session);
+  return answerFromDecision(decision, key => index.get(key), request, {
+    baseUrl: new URL(url).origin,
+  });
+};
+
+/** Like `ask`, for a request a mock must answer: fails the test on a passthrough. */
+export const answer = async (
+  server: MockServer,
+  session: string,
+  url: string,
+  init: AskInit = {},
+): Promise<Response> => {
+  const response = await ask(server, session, url, init);
+  if (!response) throw new Error(`${init.method ?? 'GET'} ${url} went to the real backend`);
+  return response;
 };

@@ -1,11 +1,12 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
+  answer,
+  ask,
   BASE,
   call,
   handlers,
-  MOCK_ORIGIN,
   openSession,
   productDetail,
   products,
@@ -27,10 +28,12 @@ const readLog = async (
   server: MockServer,
   session: string,
   query = '',
-): Promise<{ entries: LogEntry[]; pending: number; lastSeq: number }> =>
+): Promise<{ entries: LogEntry[]; lastSeq: number }> =>
   (await call(server, `/__mogu/sessions/${session}/log${query}`)).json();
 
-describe('standalone — pick', () => {
+const products$ = `${BASE}/v1/products`;
+
+describe('control — pick', () => {
   it('overrides the scenario for one session only', async () => {
     const server = createServer();
     const picked = await openSession(server);
@@ -40,14 +43,11 @@ describe('standalone — pick', () => {
     expect(created.status).toBe(201);
     expect(await created.json()).toEqual({ ruleId: 'r1' });
 
-    const response = await call(server, '/v1/products', { session: picked });
-    expect(await response.json()).toEqual({ items: [] });
-    expect(response.headers.get('x-mogu-source')).toBe('rule');
-    expect(response.headers.get('x-mogu-variant')).toBe('empty');
+    expect(await (await answer(server, picked, products$)).json()).toEqual({ items: [] });
+    expect(await (await answer(server, other, products$)).json()).toEqual({ items: ['a', 'b'] });
 
-    const untouched = await call(server, '/v1/products', { session: other });
-    expect(await untouched.json()).toEqual({ items: ['a', 'b'] });
-    expect(untouched.headers.get('x-mogu-source')).toBe('scenario');
+    const [entry] = (await readLog(server, picked)).entries;
+    expect(entry).toMatchObject({ source: 'rule', variant: 'empty', ruleId: 'r1' });
   });
 
   it('finds the handler by key, name or description', async () => {
@@ -56,7 +56,7 @@ describe('standalone — pick', () => {
     for (const handler of [getHandlerKey(products), products.name, 'products-list']) {
       const session = await openSession(server);
       expect((await pick(server, session, { handler, variant: 'error' })).status).toBe(201);
-      expect((await call(server, '/v1/products', { session })).status).toBe(500);
+      expect((await answer(server, session, products$)).status).toBe(500);
     }
   });
 
@@ -67,7 +67,7 @@ describe('standalone — pick', () => {
     await pick(server, session, { handler: 'products-list', variant: 'empty' });
     await pick(server, session, { handler: 'products-list', variant: 'error' });
 
-    expect((await call(server, '/v1/products', { session })).status).toBe(500);
+    expect((await answer(server, session, products$)).status).toBe(500);
   });
 
   it('switches a handler to its response function with "auto"', async () => {
@@ -76,9 +76,8 @@ describe('standalone — pick', () => {
 
     await pick(server, session, { handler: 'products-list', auto: true });
 
-    const response = await call(server, '/v1/products?q=x', { session });
+    const response = await answer(server, session, `${products$}?q=x`);
     expect(await response.json()).toEqual({ q: 'x' });
-    expect(response.headers.get('x-mogu-variant')).toBe('auto');
   });
 
   it('answers with an inline response', async () => {
@@ -94,13 +93,12 @@ describe('standalone — pick', () => {
       response: { status: 200, text: 'inline text' },
     });
 
-    const json = await call(server, '/v1/runs', { session, method: 'POST', body: {} });
+    const json = await answer(server, session, `${BASE}/v1/runs`, { method: 'POST', body: {} });
     expect(json.status).toBe(422);
     expect(json.headers.get('x-reason')).toBe('quota');
-    expect(json.headers.get('x-mogu-variant')).toBe('inline');
     expect(await json.json()).toEqual({ code: 'QUOTA' });
 
-    const text = await call(server, '/v1/terms', { session });
+    const text = await answer(server, session, `${BASE}/v1/terms`);
     expect(await text.text()).toBe('inline text');
     expect(text.headers.get('content-type')).toContain('text/plain');
   });
@@ -111,7 +109,7 @@ describe('standalone — pick', () => {
 
     await pick(server, session, { handler: 'products-detail', variant: 'notFound' });
 
-    expect((await call(server, '/v1/products/x', { session })).status).toBe(404);
+    expect((await answer(server, session, `${BASE}/v1/products/x`)).status).toBe(404);
   });
 
   it('drops the connection with fail', async () => {
@@ -120,8 +118,31 @@ describe('standalone — pick', () => {
 
     await pick(server, session, { handler: 'products-list', fail: 'network' });
 
-    const response = await call(server, '/v1/products', { session });
-    expect(response.type).toBe('error');
+    expect((await answer(server, session, products$)).type).toBe('error');
+  });
+
+  it('stops after "times" answers and falls back to the pick below, then the scenario', async () => {
+    const server = createServer();
+    const session = await openSession(server);
+    await pick(server, session, { handler: 'products-list', variant: 'empty' });
+    await pick(server, session, { handler: 'products-list', variant: 'error', times: 2 });
+
+    const statuses = [];
+    for (let i = 0; i < 3; i++) statuses.push((await answer(server, session, products$)).status);
+    expect(statuses).toEqual([500, 500, 200]);
+    expect(await (await answer(server, session, products$)).json()).toEqual({ items: [] });
+  });
+
+  it('spends "times" only on requests to its own handler', async () => {
+    const server = createServer();
+    const session = await openSession(server);
+    await pick(server, session, { handler: 'products-list', variant: 'error', times: 1 });
+
+    await answer(server, session, `${BASE}/v1/terms`);
+    await ask(server, session, `${BASE}/v1/unknown`);
+
+    expect((await answer(server, session, products$)).status).toBe(500);
+    expect((await answer(server, session, products$)).status).toBe(200);
   });
 
   it('removes every pick with DELETE', async () => {
@@ -132,36 +153,44 @@ describe('standalone — pick', () => {
     const cleared = await call(server, `/__mogu/sessions/${session}/picks`, { method: 'DELETE' });
     expect(cleared.status).toBe(204);
 
-    expect(await (await call(server, '/v1/products', { session })).json()).toEqual({
+    expect(await (await answer(server, session, products$)).json()).toEqual({
       items: ['a', 'b'],
     });
   });
 
-  it('lists the picks in the session detail', async () => {
+  it('lists the picks, with the remaining count, in the session detail', async () => {
     const server = createServer();
     const session = await openSession(server);
     await pick(server, session, { handler: 'products-list', variant: 'empty', delay: 5 });
-    await pick(server, session, { handler: 'products-detail', delay: 7 });
+    await pick(server, session, { handler: 'products-detail', fail: 'network', times: 2 });
+    await ask(server, session, `${BASE}/v1/products/x`);
 
     const detail: { rules: Record<string, unknown>[] } = await (
       await call(server, `/__mogu/sessions/${session}`)
     ).json();
 
     expect(detail.rules).toEqual([
-      expect.objectContaining({
+      {
         id: 'r1',
         key: getHandlerKey(products),
         handler: products.name,
         kind: 'variant',
         variant: 'empty',
         delay: 5,
-      }),
-      expect.objectContaining({ id: 'r2', handler: productDetail.name, kind: 'delay', delay: 7 }),
+      },
+      {
+        id: 'r2',
+        key: getHandlerKey(productDetail),
+        handler: productDetail.name,
+        kind: 'fail',
+        times: 2,
+        remaining: 1,
+      },
     ]);
   });
 });
 
-describe('standalone — pick validation', () => {
+describe('control — pick validation', () => {
   it('answers 404 with the nearest handlers for an unknown handler', async () => {
     const server = createServer();
     const session = await openSession(server);
@@ -195,30 +224,39 @@ describe('standalone — pick validation', () => {
       const parsed: { error: string } = await response.json();
       return [response.status, parsed.error];
     };
+    const rejected = [400, 'invalid_pick'];
 
-    expect(await invalid({ variant: 'ok' })).toEqual([400, 'invalid_pick']);
-    expect(await invalid({ handler: 'products-list' })).toEqual([400, 'invalid_pick']);
-    expect(await invalid({ handler: 'products-list', variant: 'ok', auto: true })).toEqual([
-      400,
-      'invalid_pick',
-    ]);
-    expect(await invalid({ handler: 'runs-start', auto: true })).toEqual([400, 'invalid_pick']);
-    expect(await invalid({ handler: 'products-list', fail: 'timeout' })).toEqual([
-      400,
-      'invalid_pick',
-    ]);
-    expect(await invalid({ handler: 'products-list', delay: -1 })).toEqual([400, 'invalid_pick']);
-    expect(await invalid({ handler: 'products-list', response: { status: 99 } })).toEqual([
-      400,
-      'invalid_pick',
-    ]);
+    expect(await invalid({ variant: 'ok' })).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list' })).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list', variant: 'ok', auto: true })).toEqual(
+      rejected,
+    );
+    expect(await invalid({ handler: 'runs-start', auto: true })).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list', fail: 'timeout' })).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list', variant: 'ok', delay: -1 })).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list', variant: 'ok', times: 0 })).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list', response: { status: 99 } })).toEqual(rejected);
     expect(
       await invalid({ handler: 'products-list', response: { status: 200, body: {}, text: 'x' } }),
-    ).toEqual([400, 'invalid_pick']);
-    expect(await invalid({ handler: 'products-list', variant: 'ok', bogus: 1 })).toEqual([
-      400,
-      'invalid_pick',
-    ]);
+    ).toEqual(rejected);
+    expect(await invalid({ handler: 'products-list', variant: 'ok', bogus: 1 })).toEqual(rejected);
+  });
+
+  it('rejects "delay" without an answer and the removed "after"', async () => {
+    const server = createServer();
+    const session = await openSession(server);
+
+    const delayOnly = await pick(server, session, { handler: 'products-list', delay: 50 });
+    expect(delayOnly.status).toBe(400);
+    expect(await delayOnly.json()).toMatchObject({ error: 'invalid_pick' });
+
+    const after = await pick(server, session, {
+      handler: 'products-list',
+      variant: 'ok',
+      after: 'terms-get',
+    });
+    expect(after.status).toBe(400);
+    expect(await after.json()).toMatchObject({ error: 'invalid_pick' });
   });
 
   it('answers 404 for a pick on an unknown session', async () => {
@@ -232,67 +270,35 @@ describe('standalone — pick validation', () => {
   });
 });
 
-describe('standalone — delay', () => {
+describe('control — delay', () => {
   const elapsed = async (run: () => Promise<unknown>) => {
     const startedAt = performance.now();
     await run();
     return performance.now() - startedAt;
   };
 
-  it('delays whatever the scenario answers when given alone', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-    await pick(server, session, { handler: 'products-list', delay: 60 });
-
-    let body: unknown;
-    const took = await elapsed(async () => {
-      const response = await call(server, '/v1/products', { session });
-      expect(response.headers.get('x-mogu-source')).toBe('scenario');
-      body = await response.json();
-    });
-
-    expect(body).toEqual({ items: ['a', 'b'] });
-    expect(took).toBeGreaterThanOrEqual(50);
-  });
-
-  it('delays its own answer when given with one', async () => {
+  it('delays its own answer', async () => {
     const server = createServer();
     const session = await openSession(server);
     await pick(server, session, { handler: 'products-list', variant: 'empty', delay: 60 });
 
-    const took = await elapsed(() => call(server, '/v1/products', { session }));
-
-    expect(took).toBeGreaterThanOrEqual(50);
+    expect(await elapsed(() => answer(server, session, products$))).toBeGreaterThanOrEqual(50);
   });
 
-  it('stops applying an older delay once a newer pick answers', async () => {
+  it('answers a pick at once when it has no delay, whatever the stored delay', async () => {
     const server = createServer();
-    const session = await openSession(server);
-    await pick(server, session, { handler: 'products-list', delay: 300 });
-    await pick(server, session, { handler: 'products-list', variant: 'empty' });
-
-    const took = await elapsed(() => call(server, '/v1/products', { session }));
-
-    expect(took).toBeLessThan(200);
-  });
-
-  it('applies a newer delay on top of an older answer', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-    await pick(server, session, { handler: 'products-list', variant: 'empty' });
-    await pick(server, session, { handler: 'products-list', delay: 60 });
-
-    let body: unknown;
-    const took = await elapsed(async () => {
-      body = await (await call(server, '/v1/products', { session })).json();
+    const session = await openSession(server, {
+      configs: {
+        [getHandlerKey(products)]: { active: true, type: 'Manual', variant: 'ok', delay: 300 },
+      },
     });
+    await pick(server, session, { handler: 'products-list', variant: 'empty' });
 
-    expect(body).toEqual({ items: [] });
-    expect(took).toBeGreaterThanOrEqual(50);
+    expect(await elapsed(() => answer(server, session, products$))).toBeLessThan(200);
   });
 });
 
-describe('standalone — scenario switch', () => {
+describe('control — scenario switch', () => {
   it('replaces the base configs and clears the picks', async () => {
     const server = createServer();
     const session = await openSession(server);
@@ -305,8 +311,8 @@ describe('standalone — scenario switch', () => {
     expect(switched.status).toBe(200);
     expect(await switched.json()).toEqual({ id: session, scenario: 'empty-list' });
 
-    expect(await (await call(server, '/v1/products', { session })).json()).toEqual({ items: [] });
-    expect((await call(server, '/v1/terms', { session })).status).toBe(501);
+    expect(await (await answer(server, session, products$)).json()).toEqual({ items: [] });
+    expect(await ask(server, session, `${BASE}/v1/terms`)).toBeNull();
   });
 
   it('answers 404 for an unknown scenario', async () => {
@@ -323,23 +329,19 @@ describe('standalone — scenario switch', () => {
   });
 });
 
-describe('standalone — request log', () => {
-  it('records every mock request with what answered it', async () => {
+describe('control — request log', () => {
+  it('records every decided request with what answered it', async () => {
     const server = createServer();
     const session = await openSession(server);
     await pick(server, session, { handler: 'products-detail', variant: 'notFound' });
 
-    await call(server, '/v1/products?q=1', {
-      session,
-      headers: { origin: 'http://127.0.0.1:3100' },
-    });
-    await call(server, '/v1/products/agent-7', { session });
-    await call(server, '/v1/nothing', { session });
+    await answer(server, session, `${products$}?q=1`, { origin: 'browser' });
+    await answer(server, session, `${BASE}/v1/products/agent-7`);
+    await ask(server, session, `${BASE}/v1/nothing`);
 
-    const { entries, pending, lastSeq } = await readLog(server, session);
+    const { entries, lastSeq } = await readLog(server, session);
 
-    expect(pending).toBe(0);
-    expect(lastSeq).toBe(3);
+    expect(lastSeq).toBe(2);
     expect(entries).toEqual([
       expect.objectContaining({
         seq: 1,
@@ -366,59 +368,47 @@ describe('standalone — request log', () => {
         status: 404,
         origin: 'server',
       }),
-      expect.objectContaining({
-        seq: 3,
-        path: '/v1/nothing',
-        handler: null,
-        operation: null,
-        source: 'unhandled',
-        variant: null,
-        status: 501,
-      }),
     ]);
     expect(Number.isNaN(Date.parse(entries[0].at))).toBe(false);
     expect(entries[0].durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('records an off handler as unhandled but keeps its name', async () => {
+  it('records a request passed through to the backend with no status', async () => {
     const server = createServer();
     const session = await openSession(server, { scenario: 'empty-list' });
 
-    await call(server, '/v1/terms', { session });
+    await ask(server, session, `${BASE}/v1/terms`);
 
     const { entries } = await readLog(server, session);
     expect(entries[0]).toMatchObject({
       operation: 'terms-get',
-      source: 'unhandled',
+      source: 'passthrough',
       variant: null,
-      status: 501,
+      status: null,
     });
   });
 
-  it('records a dropped connection with status 0 and a handler error with 500', async () => {
-    const broken: HandlerConfigOption = {
-      name: 'Broken',
-      description: 'broken-get',
-      url: `${BASE}/v1/broken`,
+  it('records a dropped connection with status 0 and an Auto answer with none', async () => {
+    const slow: HandlerConfigOption = {
+      name: 'Slow',
+      description: 'slow-get',
+      url: `${BASE}/v1/slow`,
       method: 'get',
-      responseVariantsFn: () => {
-        throw new Error('boom');
-      },
+      responseVariantsFn: () => ({ name: 'x', status: 202 }),
     };
-    const server = createMockServer({ mocks: [broken, ...handlers], scenarios });
+    const mocks = [slow, ...handlers];
+    const server = createMockServer({ mocks, scenarios });
     const session = await openSession(server);
     await pick(server, session, { handler: 'products-list', fail: 'network' });
-    await pick(server, session, { handler: 'broken-get', auto: true });
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await pick(server, session, { handler: 'slow-get', auto: true });
 
-    await call(server, '/v1/products', { session });
-    await call(server, '/v1/broken', { session });
-    errorSpy.mockRestore();
+    await answer(server, session, products$, { handlers: mocks });
+    await answer(server, session, `${BASE}/v1/slow`, { handlers: mocks });
 
     const { entries } = await readLog(server, session);
     expect(entries.map(entry => [entry.operation, entry.variant, entry.status])).toEqual([
       ['products-list', 'fail', 0],
-      ['broken-get', 'auto', 500],
+      ['slow-get', 'auto', null],
     ]);
   });
 
@@ -428,13 +418,13 @@ describe('standalone — request log', () => {
     const mark = (screen: string) =>
       call(server, `/__mogu/sessions/${session}/mark`, { method: 'POST', body: { screen } });
 
-    await call(server, '/v1/products', { session });
+    await answer(server, session, products$);
     const marked = await mark('B01');
     expect(await marked.json()).toEqual({ seq: 1 });
-    await call(server, '/v1/products', { session });
-    await call(server, '/v1/terms', { session });
+    await answer(server, session, products$);
+    await answer(server, session, `${BASE}/v1/terms`);
     await mark('B02');
-    await call(server, '/v1/products/agent-7', { session });
+    await answer(server, session, `${BASE}/v1/products/agent-7`);
 
     const all = await readLog(server, session);
     expect(all.entries.map(entry => entry.screen)).toEqual([null, 'B01', 'B01', 'B02']);
@@ -452,38 +442,14 @@ describe('standalone — request log', () => {
     expect(summary[0].lastScreen).toBe('B02');
   });
 
-  it('does not record preflights or control requests', async () => {
+  it('does not record control requests', async () => {
     const server = createServer();
     const session = await openSession(server);
 
-    await server.handle(
-      new Request(`${MOCK_ORIGIN}/v1/products`, {
-        method: 'OPTIONS',
-        headers: {
-          origin: 'http://127.0.0.1:3100',
-          'access-control-request-method': 'GET',
-          'x-mogu-session': session,
-        },
-      }),
-    );
     await call(server, `/__mogu/sessions/${session}`);
+    await call(server, '/__mogu/handlers');
 
     expect((await readLog(server, session)).entries).toEqual([]);
-  });
-
-  it('counts requests that are still waiting for their answer as pending', async () => {
-    const server = createServer();
-    const session = await openSession(server);
-    await pick(server, session, { handler: 'products-list', delay: 80 });
-
-    const inFlight = call(server, '/v1/products', { session });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    expect((await readLog(server, session)).pending).toBe(1);
-
-    await inFlight;
-    const after = await readLog(server, session);
-    expect(after.pending).toBe(0);
-    expect(after.entries[0].durationMs).toBeGreaterThanOrEqual(70);
   });
 
   it('rejects a malformed log query', async () => {
@@ -495,7 +461,7 @@ describe('standalone — request log', () => {
   });
 });
 
-describe('standalone — wait', () => {
+describe('control — wait', () => {
   const wait = async (
     server: MockServer,
     session: string,
@@ -506,12 +472,12 @@ describe('standalone — wait', () => {
   it('answers at once when the count is already reached', async () => {
     const server = createServer();
     const session = await openSession(server);
-    await call(server, '/v1/products', { session });
+    await answer(server, session, products$);
 
     expect(await wait(server, session, 'handler=products-list')).toEqual({ ok: true, count: 1 });
   });
 
-  it('answers as soon as the awaited request completes', async () => {
+  it('answers as soon as the awaited request is decided', async () => {
     const server = createServer();
     const session = await openSession(server);
 
@@ -519,7 +485,7 @@ describe('standalone — wait', () => {
     const waiting = wait(server, session, 'handler=products-list&count=3&timeout=2000');
     for (let i = 0; i < 3; i++) {
       await new Promise(resolve => setTimeout(resolve, 15));
-      await call(server, '/v1/products', { session });
+      await answer(server, session, products$);
     }
 
     expect(await waiting).toEqual({ ok: true, count: 3 });
@@ -529,7 +495,7 @@ describe('standalone — wait', () => {
   it('gives up after the timeout', async () => {
     const server = createServer();
     const session = await openSession(server);
-    await call(server, '/v1/products', { session });
+    await answer(server, session, products$);
 
     const result = await wait(server, session, 'handler=products-list&count=2&timeout=40');
 
@@ -539,8 +505,8 @@ describe('standalone — wait', () => {
   it('only counts requests after "since"', async () => {
     const server = createServer();
     const session = await openSession(server);
-    await call(server, '/v1/products', { session });
-    await call(server, '/v1/products', { session });
+    await answer(server, session, products$);
+    await answer(server, session, products$);
 
     expect(await wait(server, session, 'handler=products-list&since=1&timeout=20')).toEqual({
       ok: true,
@@ -560,18 +526,22 @@ describe('standalone — wait', () => {
     expect((await call(server, `/__mogu/sessions/${session}/wait?handler=nope`)).status).toBe(404);
   });
 
-  it('releases waiters when the session is deleted', async () => {
+  it('releases waiters when the session is deleted or the server closes', async () => {
     const server = createServer();
-    const session = await openSession(server);
+    const deleted = await openSession(server);
+    const open = await openSession(server);
 
-    const waiting = wait(server, session, 'handler=products-list&timeout=5000');
-    await call(server, `/__mogu/sessions/${session}`, { method: 'DELETE' });
+    const waitingDeleted = wait(server, deleted, 'handler=products-list&timeout=5000');
+    const waitingOpen = wait(server, open, 'handler=products-list&timeout=5000');
+    await call(server, `/__mogu/sessions/${deleted}`, { method: 'DELETE' });
+    await server.close();
 
-    expect(await waiting).toEqual({ ok: false, count: 0 });
+    expect(await waitingDeleted).toEqual({ ok: false, count: 0 });
+    expect(await waitingOpen).toEqual({ ok: false, count: 0 });
   });
 });
 
-describe('standalone — session copy', () => {
+describe('control — session copy', () => {
   it('copies picks and the last mark but not the log', async () => {
     const server = createServer();
     const source = await openSession(server);
@@ -580,21 +550,34 @@ describe('standalone — session copy', () => {
       method: 'POST',
       body: { screen: 'C01' },
     });
-    await call(server, '/v1/runs/trial-usage', { session: source });
+    await answer(server, source, `${BASE}/v1/runs/trial-usage`);
 
     const copy = await openSession(server, { from: source });
     await pick(server, copy, { handler: 'products-list', variant: 'empty' });
 
-    expect(await (await call(server, '/v1/runs/trial-usage', { session: copy })).json()).toEqual(
+    expect(await (await answer(server, copy, `${BASE}/v1/runs/trial-usage`)).json()).toEqual(
       trialUsage.responseVariants?.[2].body,
     );
     const copyLog = await readLog(server, copy);
     expect(copyLog.entries.map(entry => [entry.seq, entry.screen])).toEqual([[1, 'C01']]);
 
     // A pick made on the copy never reaches the source.
-    expect(await (await call(server, '/v1/products', { session: source })).json()).toEqual({
+    expect(await (await answer(server, source, products$)).json()).toEqual({
       items: ['a', 'b'],
     });
     expect((await readLog(server, source)).entries).toHaveLength(2);
+  });
+
+  it('carries the remaining count of a pick to the copy, and spends them apart', async () => {
+    const server = createServer();
+    const source = await openSession(server);
+    await pick(server, source, { handler: 'products-list', variant: 'error', times: 2 });
+    await answer(server, source, products$);
+
+    const copy = await openSession(server, { from: source });
+
+    expect((await answer(server, copy, products$)).status).toBe(500);
+    expect((await answer(server, copy, products$)).status).toBe(200);
+    expect((await answer(server, source, products$)).status).toBe(500);
   });
 });

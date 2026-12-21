@@ -1,7 +1,6 @@
 import { getResponse, http, matchRequestUrl, passthrough } from 'msw';
 
 import { currentMockingContext } from './context';
-import { getHandlerKey } from '../../utils/common/keys';
 import {
   COOKIE_KEY,
   getCookie,
@@ -13,7 +12,7 @@ import { toMswPath } from '../../utils/handler/pathParams';
 import { reconstructHandlerConfigsFromCookie } from '../../utils/server/state';
 import { loadSwaggerHandlers } from '../../utils/swagger/load';
 import { mergeHandlersWithSwagger } from '../../utils/swagger/merge';
-import { answerFromDecision } from '../standalone/decision';
+import { answerFromDecision, indexByKey } from '../standalone/decision';
 
 import type { MockingContextResolver, MockingRequestContext } from './context';
 import type { MockServer } from '../standalone/types';
@@ -149,7 +148,7 @@ const createInstallation = (
 ): Installation => {
   let options = initialOptions;
   let handlers = initialHandlers;
-  let byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
+  let byKey = indexByKey(handlers);
   let canAnswer = createTargetFilter(handlers);
   const cache = new Map<string, RequestHandler[]>();
 
@@ -208,7 +207,7 @@ const createInstallation = (
     update(nextOptions, nextHandlers) {
       options = nextOptions;
       handlers = nextHandlers;
-      byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
+      byKey = indexByKey(handlers);
       canAnswer = createTargetFilter(handlers);
       cache.clear();
     },

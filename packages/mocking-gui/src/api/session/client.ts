@@ -35,17 +35,14 @@ export interface PickOptions {
   auto?: true;
   response?: InlineResponse;
   fail?: 'network';
+  /** Milliseconds to wait before this answer. */
   delay?: number;
-  /** Handler reference. The pick starts applying once that handler has been requested. */
-  after?: string;
-  /** The pick stops applying after this many requests. */
+  /** The pick stops applying after it has answered this many requests. */
   times?: number;
 }
 
 export interface SessionLog {
   entries: LogEntry[];
-  /** Mock requests whose response is not ready yet. */
-  pending: number;
   lastSeq: number;
 }
 

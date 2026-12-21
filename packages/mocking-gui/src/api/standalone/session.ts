@@ -1,5 +1,4 @@
 import { ControlError, isRecord } from './http';
-import { DEFAULT_SESSION_ID } from './types';
 import { HandlerType } from '../../types/handler';
 
 import type { HandlerMatcher } from './matcher';
@@ -14,23 +13,15 @@ export interface Rule {
   id: string;
   /** Key of the handler the rule applies to. */
   key: string;
-  /** `null` for a delay-only rule, which leaves the answer to whatever is below it. */
-  answer: RuleAnswer | null;
+  answer: RuleAnswer;
+  /** Milliseconds to wait before this rule's answer. */
   delay?: number;
-  /** The rule applies only after `armed` turns true: the handler `key` was requested. */
-  after?: { key: string; armed: boolean };
-  /** How many requests the rule was created for, and how many it can still be applied to. */
+  /** How many requests the rule was created for, and how many it can still answer. */
   times?: number;
   remaining?: number;
 }
 
 export type NewRule = Omit<Rule, 'id'>;
-
-/** Which rules apply to one request. Both are `null` when the scenario answers untouched. */
-export interface Decision {
-  answerRule: Rule | null;
-  delayRule: Rule | null;
-}
 
 interface LogRecord {
   /** Handler key, kept beside the entry so queries can filter without the name. */
@@ -65,10 +56,8 @@ export interface Session {
   rules: Rule[];
   /** Number of rules ever added; the next rule id is `r${ruleCount + 1}`. */
   ruleCount: number;
-  /** Number of mock requests received (501s included). */
+  /** Number of requests decided, passed through included. */
   requests: number;
-  /** Mock requests whose response is not ready yet. */
-  pending: number;
   lastScreen: string | null;
   records: LogRecord[];
   lastSeq: number;
@@ -175,50 +164,22 @@ export const addRule = (session: Session, rule: NewRule): Rule => {
   return created;
 };
 
-const isApplicable = (rule: Rule): boolean =>
-  (rule.after === undefined || rule.after.armed) && rule.remaining !== 0;
-
 /**
- * Picks the rules for one request to a handler, newest first, and spends one
- * count of each rule it applies. Rules waiting for their `after` handler or out
- * of `times` are skipped. The first rule with an answer decides the response.
- * The delay comes from the first rule that has one on the way down to it — so a
- * delay-only rule delays whatever answers below it, and stops applying once a
- * newer rule answers.
+ * The rule that answers the next request to a handler: the newest one for that
+ * handler with `times` left, or `null` when the scenario answers. Reading it
+ * spends nothing; call `spendRule` once the answer is settled.
  */
-export const decide = (session: Session, key: string): Decision => {
-  let answerRule: Rule | null = null;
-  let delayRule: Rule | null = null;
-
+export const ruleFor = (session: Session, key: string): Rule | null => {
   for (let i = session.rules.length - 1; i >= 0; i--) {
     const rule = session.rules[i];
-    if (rule.key !== key || !isApplicable(rule)) continue;
-
-    if (rule.delay !== undefined && !delayRule) delayRule = rule;
-    if (rule.answer) {
-      answerRule = rule;
-      break;
-    }
+    if (rule.key === key && rule.remaining !== 0) return rule;
   }
-
-  const applied = new Set<Rule>();
-  if (answerRule) applied.add(answerRule);
-  if (delayRule) applied.add(delayRule);
-  applied.forEach(rule => {
-    if (rule.remaining !== undefined) rule.remaining -= 1;
-  });
-
-  return { answerRule, delayRule };
+  return null;
 };
 
-/**
- * Arms the rules waiting for this handler. Call it right after `decide` for the
- * same request, so a rule that waits for its own handler starts with the next one.
- */
-export const armAfter = (session: Session, key: string): void => {
-  for (const rule of session.rules) {
-    if (rule.after && rule.after.key === key) rule.after.armed = true;
-  }
+/** Counts one answered request against a rule limited by `times`. */
+export const spendRule = (rule: Rule): void => {
+  if (rule.remaining !== undefined) rule.remaining -= 1;
 };
 
 const countLog = (session: Session, key: string, since: number): number =>
@@ -293,7 +254,7 @@ export const releaseWaiters = (session: Session): void => {
 const newSessionId = (taken: (id: string) => boolean): string => {
   for (;;) {
     const id = globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-    if (!taken(id) && id !== DEFAULT_SESSION_ID) return id;
+    if (!taken(id)) return id;
   }
 };
 
@@ -356,7 +317,6 @@ export const createSessionStore = (scenarios: ReadonlyMap<string, Scenario>): Se
         rules,
         ruleCount,
         requests: 0,
-        pending: 0,
         lastScreen,
         records: [],
         lastSeq: 0,

@@ -1,8 +1,26 @@
 import { errorJson } from './http';
 import { buildAnswer } from './respond';
 
-import type { EngineHandler, MockDecision } from './types';
+import { getHandlerKey } from '../../utils/common/keys';
+
+import type { EngineHandler, MockDecision, StandaloneHandler } from './types';
 import type { HandlerConfigOption } from '../../types/config';
+
+/**
+ * Handlers by key, the first one winning when two share a key: the same handler
+ * the session's matcher picks for a request, so a decision is always built with
+ * the handler it was made for.
+ */
+export const indexByKey = <T extends Pick<HandlerConfigOption, 'method' | 'url'>>(
+  handlers: readonly T[],
+): Map<string, T> => {
+  const index = new Map<string, T>();
+  for (const handler of handlers) {
+    const key = getHandlerKey(handler);
+    if (!index.has(key)) index.set(key, handler);
+  }
+  return index;
+};
 
 /** Path parameters as MSW gives them, flattened to strings like the matcher's. */
 export const toParams = (params: Record<string, unknown> | undefined): Record<string, string> => {
@@ -31,7 +49,7 @@ export interface AnswerOptions {
  */
 export const answerFromDecision = async (
   decision: MockDecision,
-  handlerFor: (key: string) => HandlerConfigOption | null | undefined,
+  handlerFor: (key: string) => StandaloneHandler | HandlerConfigOption | null | undefined,
   request: Request,
   { baseUrl }: AnswerOptions = {},
 ): Promise<Response | null> => {

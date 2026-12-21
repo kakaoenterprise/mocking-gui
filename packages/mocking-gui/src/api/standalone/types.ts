@@ -7,10 +7,7 @@ export const SESSION_HEADER = 'x-mogu-session';
 /** Cookie that carries the session id when the header is absent. */
 export const SESSION_COOKIE = 'mogu_session';
 
-/** Id of the implicit session used when `defaultScenario` is set. */
-export const DEFAULT_SESSION_ID = 'default';
-
-/** Path prefix of the control API. Never matched against handlers. */
+/** Path prefix of the control API, below the path the app mounts the server at. */
 export const CONTROL_PREFIX = '/__mogu';
 
 /**
@@ -23,13 +20,6 @@ export const DECIDE_PATH = `${CONTROL_PREFIX}/decide`;
 
 /** `<control>/whoami`: the session the calling page belongs to, by header or cookie. */
 export const WHOAMI_PATH = `${CONTROL_PREFIX}/whoami`;
-
-/**
- * `/s/<session id>/...`: the session id carried in the url. An app that cannot
- * add a header (a built bundle) gets `<server>/s/<id>` as its API url. The
- * prefix is cut off before the path is matched, so `/s/` is reserved.
- */
-export const SESSION_PATH_PATTERN = /^\/s\/([^/]+)(\/.*)?$/;
 
 /** What `respond` gets besides the request. */
 export interface RespondInfo {
@@ -49,7 +39,9 @@ interface RespondOption {
 
 /**
  * Handler accepted by the mock server: what `MockingConfig.mocks` accepts, plus
- * an optional `respond`.
+ * an optional `respond`. Pass the same list to `installMockingServer` and the
+ * page's `MockingConfig.mocks`: the session decides by handler key, and each
+ * runtime builds the answer from its own copy.
  */
 export type StandaloneHandler = ReadonlyHandlerConfig & RespondOption;
 
@@ -60,17 +52,6 @@ export interface MockServerOptions {
   mocks: readonly StandaloneHandler[];
   scenarios?: readonly Scenario[];
   /**
-   * Base the handler urls were created with (e.g. `https://api.example.com/api`).
-   * It is stripped from each handler url to get the route path. When omitted only
-   * the origin (or a leading `*`) of each handler url is stripped.
-   */
-  baseUrl?: string;
-  /**
-   * Scenario id for requests that carry no session value. They are served by the
-   * implicit `default` session. Without it such requests get a 400.
-   */
-  defaultScenario?: string;
-  /**
    * Folder this server was started for, usually the repository root. It is returned
    * by `GET /__mogu/health` so a test runner can refuse a server that was left
    * running from another checkout.
@@ -78,22 +59,12 @@ export interface MockServerOptions {
   root?: string;
 }
 
-export interface MockServerAddress {
-  url: string;
-  port: number;
-}
-
 export interface MockServer {
-  /** Handles one request without a socket. Use it in unit tests or to mount the server on another runtime. */
-  handle(request: Request): Promise<Response>;
   /**
-   * Answers a request the app itself is sending to its backend (an absolute backend
-   * url), on behalf of a session. Resolves to `null` when no active handler answers
-   * it, so the caller can let the request through. When a handler matches but the
-   * session does not exist, the answer is the `unknown_session` error rather than
-   * `null`: a stale session id must not silently fall back to the real backend.
+   * Serves the control API, `whoami` and `decide` (paths below `/__mogu`). Mount
+   * it in the app with `mountMockServer`; it does not answer mock requests itself.
    */
-  respond(request: Request, sessionId: string): Promise<Response | null>;
+  handle(request: Request): Promise<Response>;
   /**
    * Decides how a session answers a request, without seeing the request itself:
    * only its method and url. The caller builds the response from the decision
@@ -102,7 +73,7 @@ export interface MockServer {
    * decision is recorded in the session log.
    */
   decide(target: DecideTarget, sessionId: string): MockDecision;
-  listen(port?: number, host?: string): Promise<MockServerAddress>;
+  /** Ends every pending `wait` call with `ok: false`. */
   close(): Promise<void>;
 }
 
@@ -156,7 +127,7 @@ export interface InlineResponse {
 /**
  * Body of `POST /__mogu/sessions/:id/picks`: one override laid over the
  * session's scenario. Give exactly one of `variant`, `auto`, `response` and
- * `fail` — or `delay` alone, which then delays whatever answers below it.
+ * `fail`; `delay` and `times` qualify that answer.
  */
 export interface PickBody {
   /** Handler key, name or description (first exact match in that order). */
@@ -168,24 +139,16 @@ export interface PickBody {
   fail?: 'network';
   /** Milliseconds to wait before answering. */
   delay?: number;
-  /**
-   * Handler reference (same lookup as `handler`). The pick starts applying
-   * once that handler has been requested after the pick was made.
-   */
-  after?: string;
-  /** The pick stops applying after it has been applied to this many requests. */
+  /** The pick stops applying after it has answered this many requests. */
   times?: number;
 }
 
-/** One answered mock request, as returned by `GET /__mogu/sessions/:id/log`. */
+/** One decided request, as returned by `GET /__mogu/sessions/:id/log`. */
 export interface LogEntry {
   /** Starts at 1 within a session. */
   seq: number;
   at: string;
-  /**
-   * From receiving the request to having its response ready. For a request the
-   * page or the server render answers itself, the time the session took to decide.
-   */
+  /** Time the session took to decide. The response is built by the caller. */
   durationMs: number;
   method: string;
   path: string;
@@ -193,16 +156,18 @@ export interface LogEntry {
   query: string;
   handler: string | null;
   operation: string | null;
-  source: 'scenario' | 'rule' | 'unhandled';
-  /** Variant name, `auto`, `inline` or `fail`. `null` when unhandled. */
+  /** `passthrough`: no mock answered, so the request went to the real backend. */
+  source: 'scenario' | 'rule' | 'passthrough';
+  /** Variant name, `auto`, `inline` or `fail`. `null` when passed through. */
   variant: string | null;
   ruleId: string | null;
   /**
-   * `0` for a dropped connection. `null` for an Auto answer built by the page or
-   * the server render itself: the session decides, but does not see that response.
+   * Status the decided answer has: `0` for a dropped connection. `null` for an
+   * Auto answer and for a request passed through, whose response the session
+   * does not see.
    */
   status: number | null;
-  /** `browser` when the request carries `Origin` or `Sec-Fetch-Mode`. */
+  /** `browser` for a page's request (`/decide`), `server` for one sent during server rendering. */
   origin: 'browser' | 'server';
   /** Last mark of the session when the request arrived. */
   screen: string | null;
