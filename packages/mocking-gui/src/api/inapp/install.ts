@@ -1,6 +1,7 @@
 import { getResponse, http, passthrough } from 'msw';
 
 import { currentMockingContext } from './context';
+import { getHandlerKey } from '../../utils/common/keys';
 import {
   COOKIE_KEY,
   getCookie,
@@ -11,6 +12,7 @@ import { convertToMswHandler } from '../../utils/handler/convertToMsw';
 import { reconstructHandlerConfigsFromCookie } from '../../utils/server/state';
 import { loadSwaggerHandlers } from '../../utils/swagger/load';
 import { mergeHandlersWithSwagger } from '../../utils/swagger/merge';
+import { answerFromDecision } from '../standalone/decision';
 
 import type { MockingContextResolver, MockingRequestContext } from './context';
 import type { MockServer } from '../standalone/types';
@@ -30,9 +32,10 @@ export interface InstallMockingServerOptions extends Omit<MockingServerConfig, '
   context?: MockingContextResolver;
   /**
    * In-app mock server (`createMockServer`). A browser request that carries one
-   * of its session ids is answered from that session instead of the panel cookie.
+   * of its session ids is answered from that session instead of the panel cookie:
+   * the session decides, and the answer is built here from `mocks`.
    */
-  sessions?: Pick<MockServer, 'respond'>;
+  sessions?: Pick<MockServer, 'decide'>;
   /**
    * `setupServer` from `msw/node`. By default it is loaded from the dependencies
    * of the working directory; pass it when `msw` is installed somewhere else.
@@ -108,6 +111,7 @@ const createInstallation = (
 ): Installation => {
   let options = initialOptions;
   let handlers = initialHandlers;
+  let byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
   const cache = new Map<string, RequestHandler[]>();
 
   const handlersFor = (cookie: string | null | undefined): RequestHandler[] => {
@@ -140,7 +144,15 @@ const createInstallation = (
       if (!context) return passthrough();
 
       if (context.sessionId && options.sessions) {
-        const answered = await options.sessions.respond(request, context.sessionId);
+        // The session decides from the method and url alone; the answer is built
+        // here from a clone, so a request let through still carries its body.
+        const decision = options.sessions.decide(
+          { method: request.method, url: request.url, origin: 'server' },
+          context.sessionId,
+        );
+        const answered = await answerFromDecision(decision, key => byKey.get(key), request, {
+          baseUrl: new URL(request.url).origin,
+        });
         return answered ?? passthrough();
       }
 
@@ -154,6 +166,7 @@ const createInstallation = (
     update(nextOptions, nextHandlers) {
       options = nextOptions;
       handlers = nextHandlers;
+      byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
       cache.clear();
     },
     close() {

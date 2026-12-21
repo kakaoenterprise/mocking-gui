@@ -5,7 +5,7 @@ import { BASE, call, handlers, openSession, scenarios } from './testkit.test.uti
 import { createMockServer } from '../../index';
 
 /**
- * `whoami` and `respond`: what a page inside a session uses. The page does not
+ * `whoami` and `decide`: what a page inside a session uses. The page does not
  * know its session id; the server reads it from the header or cookie.
  */
 
@@ -44,80 +44,161 @@ describe('GET /__mogu/whoami', () => {
   });
 });
 
-describe('/__mogu/respond', () => {
-  const forward = (server: ReturnType<typeof setup>, url: string, init: RequestInit = {}) =>
+describe('POST /__mogu/decide', () => {
+  const ask = (
+    server: ReturnType<typeof setup>,
+    body: unknown,
+    headers: Record<string, string> = {},
+    method = 'POST',
+  ) =>
     server.handle(
-      new Request(`${HOST}/__mogu/respond`, {
-        ...init,
-        headers: { ...(init.headers as Record<string, string>), 'x-mogu-url': url },
+      new Request(`${HOST}/__mogu/decide`, {
+        method,
+        headers: { 'content-type': 'application/json', ...headers },
+        body: method === 'GET' ? undefined : JSON.stringify(body),
       }),
     );
 
-  it('answers the original request from the session of the caller', async () => {
-    const server = setup();
-    const id = await openSession(server);
-    const direct = await server.respond(new Request(`${BASE}/v1/products`), id);
-
-    const response = await forward(server, `${BASE}/v1/products`, {
-      headers: { cookie: `mogu_session=${id}` },
-    });
-
-    expect(response.status).toBe(direct?.status);
-    expect(await response.text()).toBe(await direct?.text());
-    expect(response.headers.has('x-mogu-passthrough')).toBe(false);
-  });
-
-  it('tells the browser to send the request itself when no mock applies', async () => {
-    const server = setup();
-    const id = await openSession(server);
-
-    const response = await forward(server, `${BASE}/not-mocked`, {
-      headers: { 'x-mogu-session': id },
-    });
-
-    expect(response.status).toBe(204);
-    expect(response.headers.get('x-mogu-passthrough')).toBe('1');
-  });
-
-  it('keeps the method and the body of the original request', async () => {
-    const server = setup();
-    const id = await openSession(server);
-    await call(server, `/__mogu/sessions/${id}/picks`, {
+  const pick = (server: ReturnType<typeof setup>, id: string, body: object) =>
+    call(server, `/__mogu/sessions/${id}/picks`, {
       method: 'POST',
-      body: { handler: 'products-list', variant: 'ok' },
+      body: { handler: 'products-detail', ...body },
     });
 
-    const wrongMethod = await forward(server, `${BASE}/v1/products`, {
-      method: 'POST',
-      body: '{}',
-      headers: { 'x-mogu-session': id },
-    });
-
-    expect(wrongMethod.headers.get('x-mogu-passthrough')).toBe('1');
-  });
-
-  it('rejects a call without a session or without the original url', async () => {
+  it("answers with the decision of the caller's session, never with a response", async () => {
     const server = setup();
     const id = await openSession(server);
+    await pick(server, id, { variant: 'notFound', delay: 30 });
 
-    const noSession = await forward(server, `${BASE}/v1/products`);
-    const noUrl = await server.handle(
-      new Request(`${HOST}/__mogu/respond`, { headers: { 'x-mogu-session': id } }),
+    const response = await ask(
+      server,
+      { method: 'GET', url: `${BASE}/v1/products/abc?x=1` },
+      { cookie: `mogu_session=${id}` },
     );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      kind: 'answer',
+      key: 'get.https://api.example.com/v1/products/:slug',
+      params: { slug: 'abc' },
+      answer: { kind: 'variant', variant: 'notFound' },
+      delay: 30,
+    });
+  });
+
+  it('decides fail and written-out answers as plain data', async () => {
+    const server = setup();
+    const id = await openSession(server);
+    await pick(server, id, { fail: 'network' });
+    const failed = await ask(
+      server,
+      { method: 'GET', url: `${BASE}/v1/products/a` },
+      { 'x-mogu-session': id },
+    );
+
+    await pick(server, id, { response: { status: 418, body: { tea: true } } });
+    const inline = await ask(
+      server,
+      { method: 'GET', url: `${BASE}/v1/products/a` },
+      { 'x-mogu-session': id },
+    );
+
+    expect(((await failed.json()) as { answer: unknown }).answer).toEqual({ kind: 'fail' });
+    expect(((await inline.json()) as { answer: unknown }).answer).toEqual({
+      kind: 'response',
+      response: { status: 418, body: { tea: true } },
+    });
+  });
+
+  it('tells the page to send the request itself when no mock applies', async () => {
+    const server = setup();
+    const id = await openSession(server, {});
+
+    const unmatched = await ask(
+      server,
+      { method: 'GET', url: `${BASE}/not-mocked` },
+      { 'x-mogu-session': id },
+    );
+    const off = await ask(
+      server,
+      { method: 'GET', url: `${BASE}/v1/products` },
+      { 'x-mogu-session': id },
+    );
+    const wrongMethod = await ask(
+      server,
+      { method: 'POST', url: `${BASE}/v1/products` },
+      { 'x-mogu-session': id },
+    );
+
+    expect(await unmatched.json()).toEqual({ kind: 'passthrough', reason: 'no_handler' });
+    expect(await off.json()).toEqual({ kind: 'passthrough', reason: 'inactive' });
+    expect(await wrongMethod.json()).toEqual({ kind: 'passthrough', reason: 'no_handler' });
+  });
+
+  it('records the decision in the log as a browser request', async () => {
+    const server = setup();
+    const id = await openSession(server);
+    await pick(server, id, { variant: 'notFound' });
+
+    await ask(server, { method: 'get', url: `${BASE}/v1/products/a` }, { 'x-mogu-session': id });
+    const log = (await (await call(server, `/__mogu/sessions/${id}/log`)).json()) as {
+      entries: Record<string, unknown>[];
+    };
+
+    expect(log.entries).toEqual([
+      expect.objectContaining({
+        method: 'GET',
+        path: '/v1/products/a',
+        variant: 'notFound',
+        status: 404,
+        source: 'rule',
+        origin: 'browser',
+      }),
+    ]);
+  });
+
+  it('answers unknownSession for a stale session when a handler matches', async () => {
+    const server = setup();
+
+    const response = await ask(
+      server,
+      { method: 'GET', url: `${BASE}/v1/products` },
+      { cookie: 'mogu_session=gone' },
+    );
+
+    expect(await response.json()).toEqual({ kind: 'unknownSession', session: 'gone' });
+  });
+
+  it('rejects a call without a session, without the original url, or not a POST', async () => {
+    const server = setup();
+    const id = await openSession(server);
+
+    const noSession = await ask(server, { method: 'GET', url: `${BASE}/v1/products` });
+    const noUrl = await ask(server, { method: 'GET' }, { 'x-mogu-session': id });
+    const relative = await ask(
+      server,
+      { method: 'GET', url: '/v1/products' },
+      { 'x-mogu-session': id },
+    );
+    const get = await ask(server, null, { 'x-mogu-session': id }, 'GET');
 
     expect(noSession.status).toBe(400);
     expect(((await noSession.json()) as { error: string }).error).toBe('session_required');
     expect(noUrl.status).toBe(400);
+    expect(relative.status).toBe(400);
+    expect(get.status).toBe(405);
   });
+});
 
-  it('answers unknown_session for a stale session when a handler matches', async () => {
+describe('respond() in the same process', () => {
+  it('does not consume the request it lets through', async () => {
     const server = setup();
+    const id = await openSession(server, {});
+    const request = new Request(`${BASE}/v1/runs`, { method: 'POST', body: '{"a":1}' });
 
-    const response = await forward(server, `${BASE}/v1/products`, {
-      headers: { cookie: 'mogu_session=gone' },
-    });
-
-    expect(response.status).toBe(404);
+    expect(await server.respond(request, id)).toBeNull();
+    expect(request.bodyUsed).toBe(false);
+    expect(await request.text()).toBe('{"a":1}');
   });
 });
 

@@ -5,14 +5,26 @@ import { HandlerType } from '../../types/handler';
 import { getVariantKey } from '../../utils/common/keys';
 import { createManualHandler } from '../../utils/handler/convertToMsw';
 
-import type { HandlerEntry } from './matcher';
 import type { Decision } from './session';
-import type { InlineResponse, UnmockedReason } from './types';
+import type { DecidedAnswer, EngineHandler, InlineResponse, UnmockedReason } from './types';
 import type { HandlerState, StoredHandlerVariants } from '../../types/handler';
 import type { HttpHandler, JsonBodyType } from 'msw';
 
-export type Resolution =
-  | { kind: 'response'; response: Response; variant: string }
+/**
+ * Two steps, kept apart on purpose:
+ *
+ * - `planAnswer` runs where the session lives. It only reads the session and the
+ *   handler definition, never the request, and its result is plain JSON.
+ * - `buildAnswer` runs where the request is (the standalone server, the server
+ *   render, the page's worker) and turns that plan into a response with the
+ *   handler's own MSW converter.
+ */
+
+export type Delay = StoredHandlerVariants['delay'];
+
+/** What `planAnswer` settles on: an answer to build, or why there is none. */
+export type Plan =
+  | { kind: 'answer'; answer: DecidedAnswer; delay?: Delay }
   | { kind: 'unmocked'; reason: UnmockedReason };
 
 /** A request rebuilt on the matched handler's own base, ready for its MSW matcher. */
@@ -27,7 +39,73 @@ export interface RunRequest {
 /** Name the result of a response function is filed under while it is turned into a response. */
 const AUTO_VARIANT = 'auto';
 
-const unmocked = (reason: UnmockedReason): Resolution => ({ kind: 'unmocked', reason });
+const unmocked = (reason: UnmockedReason): Plan => ({ kind: 'unmocked', reason });
+
+const withDelay = (delay: Delay | undefined) => (delay !== undefined ? { delay } : {});
+
+/**
+ * Settles which answer one request gets: the answering rule if there is one,
+ * otherwise the session's stored config, with the decided delay. A handler that
+ * is off, has no usable variant or is a Swagger config gets no answer.
+ */
+export const planAnswer = (
+  handler: EngineHandler,
+  stored: StoredHandlerVariants | undefined,
+  decision: Decision,
+): Plan => {
+  const ruleDelay = decision.delayRule?.delay;
+  const ruleAnswer = decision.answerRule?.answer;
+
+  if (ruleAnswer) {
+    // A named variant or Auto picked by a rule answers at once unless a rule delays it.
+    const delay =
+      ruleAnswer.kind === 'variant' || ruleAnswer.kind === 'auto' ? (ruleDelay ?? 0) : ruleDelay;
+    return { kind: 'answer', answer: ruleAnswer, ...withDelay(delay) };
+  }
+
+  if (!stored?.active) return unmocked('inactive');
+  if (stored.type === HandlerType.SWAGGER) return unmocked('swagger_unsupported');
+
+  const delay = ruleDelay ?? stored.delay;
+
+  if (stored.type === HandlerType.MANUAL) {
+    const variant = handler.responseVariants?.find(
+      candidate => getVariantKey(candidate) === stored.variant,
+    );
+    if (!variant) return unmocked('variant_missing');
+    return {
+      kind: 'answer',
+      answer: { kind: 'variant', variant: getVariantKey(variant) },
+      ...withDelay(delay),
+    };
+  }
+
+  if (stored.type === HandlerType.AUTO) {
+    if (!handler.respond && !handler.responseVariantsFn) return unmocked('variant_missing');
+    return { kind: 'answer', answer: { kind: 'auto' }, ...withDelay(delay) };
+  }
+
+  return unmocked('variant_missing');
+};
+
+/** Label of an answer in the log: the variant name, `auto`, `inline` or `fail`. */
+export const labelOfAnswer = (answer: DecidedAnswer): string => {
+  if (answer.kind === 'variant') return answer.variant;
+  if (answer.kind === 'auto') return AUTO_VARIANT;
+  return answer.kind === 'response' ? 'inline' : 'fail';
+};
+
+/** Status an answer will have, known before it is built. `null` for Auto. */
+export const statusOfAnswer = (handler: EngineHandler, answer: DecidedAnswer): number | null => {
+  if (answer.kind === 'variant') {
+    return (
+      handler.responseVariants?.find(candidate => getVariantKey(candidate) === answer.variant)
+        ?.status ?? null
+    );
+  }
+  if (answer.kind === 'response') return answer.response.status;
+  return answer.kind === 'fail' ? 0 : null;
+};
 
 /**
  * Runs one MSW handler built by the existing converters, so the response rules
@@ -46,11 +124,11 @@ const runMswHandler = async (handler: HttpHandler, run: RunRequest): Promise<Res
 };
 
 /** The fields the Manual converter reads, without the (possibly async) response function. */
-const manualStateOf = (entry: HandlerEntry): HandlerState => ({
-  name: entry.handler.name,
-  url: entry.handler.url,
-  method: entry.handler.method,
-  responseVariants: entry.handler.responseVariants,
+const manualStateOf = (handler: EngineHandler): HandlerState => ({
+  name: handler.name,
+  url: handler.url,
+  method: handler.method,
+  responseVariants: handler.responseVariants,
 });
 
 const cookiesOf = (request: Request): Record<string, string> => {
@@ -70,12 +148,10 @@ const cookiesOf = (request: Request): Record<string, string> => {
  * so `rawBody` and `headers` follow the same rules as a named variant.
  */
 const runAuto = async (
-  entry: HandlerEntry,
-  delayValue: StoredHandlerVariants['delay'],
+  handler: EngineHandler,
+  delayValue: Delay | undefined,
   run: RunRequest,
 ): Promise<Response> => {
-  const { handler } = entry;
-
   if (handler.respond) {
     if (delayValue) await waitFor(delayValue);
     const response = await handler.respond(run.request, { params: run.params });
@@ -85,9 +161,13 @@ const runAuto = async (
     return response;
   }
 
+  if (!handler.responseVariantsFn) {
+    throw new TypeError(`[MockingGUI] "${handler.name}" has no response function for Auto.`);
+  }
+
   // The function may consume the body, and MSW clones the request it runs.
   const manualRun: RunRequest = { ...run, request: run.request.clone() };
-  const variant = await handler.responseVariantsFn?.({
+  const variant = await handler.responseVariantsFn({
     params: run.params,
     request: run.request,
     cookies: cookiesOf(run.request),
@@ -100,7 +180,7 @@ const runAuto = async (
 
   const response = await runMswHandler(
     createManualHandler(
-      { ...manualStateOf(entry), responseVariants: [{ ...variant, name: AUTO_VARIANT }] },
+      { ...manualStateOf(handler), responseVariants: [{ ...variant, name: AUTO_VARIANT }] },
       { active: true, type: HandlerType.MANUAL, variant: AUTO_VARIANT, delay: delayValue },
     ),
     manualRun,
@@ -111,104 +191,37 @@ const runAuto = async (
   return response;
 };
 
-/**
- * Builds the response a stored config asks for. A handler that is off, has no
- * usable variant or is a Swagger config is reported as unmocked — the standalone
- * server never passes a request through to a real backend.
- */
-export const resolveStored = async (
-  entry: HandlerEntry,
-  stored: StoredHandlerVariants | undefined,
-  run: RunRequest,
-): Promise<Resolution> => {
-  const { handler } = entry;
-  if (!stored?.active) return unmocked('inactive');
-
-  if (stored.type === HandlerType.SWAGGER) return unmocked('swagger_unsupported');
-
-  if (stored.type === HandlerType.MANUAL) {
-    const variant = handler.responseVariants?.find(
-      candidate => getVariantKey(candidate) === stored.variant,
-    );
-    if (!variant) return unmocked('variant_missing');
-
-    const response = await runMswHandler(createManualHandler(manualStateOf(entry), stored), run);
-    return response
-      ? { kind: 'response', response, variant: getVariantKey(variant) }
-      : unmocked('no_handler');
-  }
-
-  if (stored.type === HandlerType.AUTO) {
-    if (!handler.respond && !handler.responseVariantsFn) return unmocked('variant_missing');
-
-    return {
-      kind: 'response',
-      response: await runAuto(entry, stored.delay, run),
-      variant: AUTO_VARIANT,
-    };
-  }
-
-  return unmocked('variant_missing');
-};
-
 const inlineResponse = ({ status, headers, body, text }: InlineResponse): Response =>
   text !== undefined
     ? HttpResponse.text(text, { status, headers })
     : HttpResponse.json((body ?? null) as JsonBodyType, { status, headers });
 
-/** Label of the answer a decision will give, before it is built. Used when building it throws. */
-export const labelOf = (
-  entry: HandlerEntry,
-  stored: StoredHandlerVariants | undefined,
-  decision: Decision,
-): string | null => {
-  const answer = decision.answerRule?.answer;
-  if (answer) {
-    if (answer.kind === 'variant') return answer.variant;
-    if (answer.kind === 'auto') return 'auto';
-    return answer.kind === 'response' ? 'inline' : 'fail';
-  }
-  if (!stored?.active) return null;
-  if (stored.type === HandlerType.AUTO) return 'auto';
-  return stored.type === HandlerType.MANUAL ? (stored.variant ?? null) : null;
-};
-
 /**
- * Builds the response for one request: the answering rule if there is one,
- * otherwise the session's stored config, with the decided delay applied.
+ * Builds the response a plan asks for with the handler's own converters.
+ * `fail` is a network-error response (`Response.error()`): the caller turns it
+ * into whatever a dropped connection is where it runs. Resolves to `null` when
+ * the handler's MSW matcher does not accept the request.
  */
-export const resolveDecision = async (
-  entry: HandlerEntry,
-  stored: StoredHandlerVariants | undefined,
-  decision: Decision,
+export const buildAnswer = async (
+  handler: EngineHandler,
+  answer: DecidedAnswer,
+  delay: Delay | undefined,
   run: RunRequest,
-): Promise<Resolution> => {
-  const delayMs = decision.delayRule?.delay;
-  const answer = decision.answerRule?.answer;
-
-  if (!answer) {
-    return resolveStored(
-      entry,
-      stored && delayMs !== undefined ? { ...stored, delay: delayMs } : stored,
-      run,
-    );
-  }
-
+): Promise<Response | null> => {
   if (answer.kind === 'variant') {
-    return resolveStored(
-      entry,
-      { active: true, type: HandlerType.MANUAL, variant: answer.variant, delay: delayMs ?? 0 },
+    return runMswHandler(
+      createManualHandler(manualStateOf(handler), {
+        active: true,
+        type: HandlerType.MANUAL,
+        variant: answer.variant,
+        delay: delay ?? 0,
+      }),
       run,
     );
   }
 
-  if (answer.kind === 'auto') {
-    return resolveStored(entry, { active: true, type: HandlerType.AUTO, delay: delayMs ?? 0 }, run);
-  }
+  if (answer.kind === 'auto') return runAuto(handler, delay, run);
 
-  if (delayMs) await waitFor(delayMs);
-
-  return answer.kind === 'response'
-    ? { kind: 'response', response: inlineResponse(answer.response), variant: 'inline' }
-    : { kind: 'response', response: Response.error(), variant: 'fail' };
+  if (delay) await waitFor(delay);
+  return answer.kind === 'response' ? inlineResponse(answer.response) : Response.error();
 };

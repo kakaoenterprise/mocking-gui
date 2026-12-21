@@ -1,13 +1,11 @@
 import { bypass, http, HttpResponse, passthrough } from 'msw';
 
-import {
-  FORWARD_PASSTHROUGH_HEADER,
-  FORWARD_PATH,
-  FORWARD_URL_HEADER,
-  WHOAMI_PATH,
-} from '../../api/standalone/types';
+import { answerFromDecision, toParams } from '../../api/standalone/decision';
+import { DECIDE_PATH, WHOAMI_PATH } from '../../api/standalone/types';
+import { getHandlerKey } from '../common/keys';
 import { toMswPath } from '../handler/pathParams';
 
+import type { MockDecision } from '../../api/standalone/types';
 import type { HandlerState } from '@mocking-gui-types/handler';
 import type { HttpHandler } from 'msw';
 
@@ -34,30 +32,29 @@ export const probeSession = async (endpoint: string): Promise<string | null> => 
 };
 
 /**
- * Worker handlers for a page that runs inside a session: every request a handler
- * matches is handed to the app's mock server, which answers it from the session
- * (the same state that answers server rendering). The tab's own panel state is
- * not consulted, so the session is the only place the mock state lives.
+ * Worker handlers for a page that runs inside a session. For every request a
+ * handler matches, the page asks the app's mock server how its session answers
+ * (method and url only) and builds that answer itself with its own handlers.
+ * The request never leaves the page, so a request that is let through keeps its
+ * body, and a `fail` answer is a real network error. The tab's own panel state
+ * is not consulted: the session is the only place the mock state lives.
  */
 export const createSessionForwardHandlers = (
   handlers: HandlerState[] = [],
   endpoint: string,
 ): HttpHandler[] => {
-  const target = `${trimEndpoint(endpoint)}${FORWARD_PATH}`;
+  const target = `${trimEndpoint(endpoint)}${DECIDE_PATH}`;
+  const byKey = new Map(handlers.map(handler => [getHandlerKey(handler), handler]));
 
   return handlers.map(handler =>
-    http[handler.method](toMswPath(handler.url), async ({ request }) => {
-      const headers = new Headers(request.headers);
-      headers.set(FORWARD_URL_HEADER, request.url);
-      const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-
+    http[handler.method](toMswPath(handler.url), async ({ request, params }) => {
       let answered: Response;
       try {
         answered = await fetch(
           bypass(new URL(target, globalThis.location?.href ?? 'http://localhost').href, {
-            method: request.method,
-            headers,
-            body: hasBody ? await request.arrayBuffer() : undefined,
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ method: request.method, url: request.url }),
             credentials: 'same-origin',
           }),
         );
@@ -65,8 +62,18 @@ export const createSessionForwardHandlers = (
         return HttpResponse.error();
       }
 
-      if (answered.headers.has(FORWARD_PASSTHROUGH_HEADER)) return passthrough();
-      return answered;
+      // The mock server refused (no session, a broken body): show the page why.
+      if (!answered.ok) return answered;
+
+      const decision = (await answered.json()) as MockDecision;
+      const response = await answerFromDecision(
+        decision.kind === 'answer' && Object.keys(decision.params).length === 0
+          ? { ...decision, params: toParams(params) }
+          : decision,
+        key => byKey.get(key) ?? handler,
+        request,
+      );
+      return response ?? passthrough();
     }),
   );
 };

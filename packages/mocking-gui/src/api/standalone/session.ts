@@ -3,15 +3,11 @@ import { DEFAULT_SESSION_ID } from './types';
 import { HandlerType } from '../../types/handler';
 
 import type { HandlerMatcher } from './matcher';
-import type { InlineResponse, LogEntry } from './types';
+import type { DecidedAnswer, LogEntry } from './types';
 import type { Scenario, StoredHandlerVariants } from '../../types/handler';
 
-/** What a pick answers with. */
-export type RuleAnswer =
-  | { kind: 'variant'; variant: string }
-  | { kind: 'auto' }
-  | { kind: 'response'; response: InlineResponse }
-  | { kind: 'fail' };
+/** What a pick answers with. Same shape as the answer of a decision. */
+export type RuleAnswer = DecidedAnswer;
 
 /** One pick laid over the scenario. Rules are consulted newest first. */
 export interface Rule {

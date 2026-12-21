@@ -2,8 +2,11 @@ export type { MountOptions } from './mount';
 export { mountMockServer } from './mount';
 export { createMockServer } from './server';
 export type {
+  DecidedAnswer,
+  DecideTarget,
   InlineResponse,
   LogEntry,
+  MockDecision,
   MockServer,
   MockServerAddress,
   MockServerOptions,

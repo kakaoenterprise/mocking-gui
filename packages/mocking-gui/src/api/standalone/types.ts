@@ -14,14 +14,12 @@ export const DEFAULT_SESSION_ID = 'default';
 export const CONTROL_PREFIX = '/__mogu';
 
 /**
- * `<control>/respond`: answers a request the browser was about to send to the
- * backend, for the session of the calling page. The original url travels in
- * `FORWARD_URL_HEADER`; method, headers and body are those of the original.
+ * `<control>/decide`: tells a page which answer its session gives to a request
+ * the page is about to send. The body is `{ method, url }` of that request; the
+ * request itself (headers, body) stays in the page, whose worker builds the
+ * response. The answer is a `MockDecision`.
  */
-export const FORWARD_PATH = `${CONTROL_PREFIX}/respond`;
-export const FORWARD_URL_HEADER = 'x-mogu-url';
-/** Set on the `respond` answer when no mock applies and the browser should send the request itself. */
-export const FORWARD_PASSTHROUGH_HEADER = 'x-mogu-passthrough';
+export const DECIDE_PATH = `${CONTROL_PREFIX}/decide`;
 
 /** `<control>/whoami`: the session the calling page belongs to, by header or cookie. */
 export const WHOAMI_PATH = `${CONTROL_PREFIX}/whoami`;
@@ -96,9 +94,52 @@ export interface MockServer {
    * `null`: a stale session id must not silently fall back to the real backend.
    */
   respond(request: Request, sessionId: string): Promise<Response | null>;
+  /**
+   * Decides how a session answers a request, without seeing the request itself:
+   * only its method and url. The caller builds the response from the decision
+   * with its own handlers (`answerFromDecision`), so the request is never consumed
+   * before it is let through, and a network error stays a network error. The
+   * decision is recorded in the session log.
+   */
+  decide(target: DecideTarget, sessionId: string): MockDecision;
   listen(port?: number, host?: string): Promise<MockServerAddress>;
   close(): Promise<void>;
 }
+
+/** The request a decision is asked for. */
+export interface DecideTarget {
+  method: string;
+  /** Absolute url of the request, as the app sends it to its backend. */
+  url: string;
+  /** Where the request comes from, for the log. Defaults to `server`. */
+  origin?: 'browser' | 'server';
+}
+
+/** The answer a session picks for one request: what a pick or a stored config asks for. */
+export type DecidedAnswer =
+  | { kind: 'variant'; variant: string }
+  | { kind: 'auto' }
+  | { kind: 'response'; response: InlineResponse }
+  | { kind: 'fail' };
+
+/**
+ * How a session answers one request. Plain JSON, so it crosses any boundary
+ * (a function call, an HTTP response) without losing its meaning:
+ *
+ * - `answer`: build the response from handler `key` with `answer`, after `delay`.
+ * - `passthrough`: no mock answers; send the request to the real backend.
+ * - `unknownSession`: the session id is not known to the server.
+ */
+export type MockDecision =
+  | {
+      kind: 'answer';
+      key: string;
+      params: Record<string, string>;
+      answer: DecidedAnswer;
+      delay?: number | 'real' | 'infinite';
+    }
+  | { kind: 'passthrough'; reason: UnmockedReason }
+  | { kind: 'unknownSession'; session: string };
 
 /** Why a request could not be answered with a mock. */
 export type UnmockedReason = 'no_handler' | 'inactive' | 'variant_missing' | 'swagger_unsupported';
@@ -141,7 +182,10 @@ export interface LogEntry {
   /** Starts at 1 within a session. */
   seq: number;
   at: string;
-  /** From receiving the request to having its response ready. */
+  /**
+   * From receiving the request to having its response ready. For a request the
+   * page or the server render answers itself, the time the session took to decide.
+   */
   durationMs: number;
   method: string;
   path: string;
@@ -153,8 +197,11 @@ export interface LogEntry {
   /** Variant name, `auto`, `inline` or `fail`. `null` when unhandled. */
   variant: string | null;
   ruleId: string | null;
-  /** `0` for a dropped connection. */
-  status: number;
+  /**
+   * `0` for a dropped connection. `null` for an Auto answer built by the page or
+   * the server render itself: the session decides, but does not see that response.
+   */
+  status: number | null;
   /** `browser` when the request carries `Origin` or `Sec-Fetch-Mode`. */
   origin: 'browser' | 'server';
   /** Last mark of the session when the request arrived. */

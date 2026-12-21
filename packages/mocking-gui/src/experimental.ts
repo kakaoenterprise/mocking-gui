@@ -41,8 +41,11 @@ export { createMockServer, mountMockServer } from './api/standalone';
 
 /** @experimental */
 export type {
+  DecidedAnswer,
+  DecideTarget,
   InlineResponse,
   LogEntry,
+  MockDecision,
   MockServer,
   MockServerAddress,
   MockServerOptions,

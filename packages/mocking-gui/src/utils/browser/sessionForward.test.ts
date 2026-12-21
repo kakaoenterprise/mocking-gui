@@ -7,9 +7,10 @@ import { createSessionForwardHandlers, probeSession } from './sessionForward';
 import type { HandlerState } from '../../types/handler';
 
 /**
- * A page inside a session hands every request a handler matches to the app's
- * mock server. `fetch` is stubbed: what matters is what is sent and how the
- * answer is turned into a worker response.
+ * A page inside a session asks the app's mock server how its session answers
+ * every request a handler matches, and builds that answer itself. `fetch` is
+ * stubbed: what matters is what is sent and how the decision becomes a worker
+ * response.
  */
 
 const API = 'https://api.example.com';
@@ -26,8 +27,18 @@ const handlers: HandlerState[] = [
     url: `${API}/user`,
     method: 'post',
     responseVariants: [{ name: 'Created', status: 201, body: {} }],
+    responseVariantsFn: async ({ request }) => ({
+      name: 'auto',
+      status: 201,
+      body: { echoed: (await request.json()) as unknown },
+    }),
   },
 ];
+
+const KEY_GET = `get.${API}/user/:id`;
+const KEY_POST = `post.${API}/user`;
+
+const decided = (decision: unknown) => () => Response.json(decision);
 
 const stubFetch = (answer: () => Response | Promise<Response>) => {
   const calls: Request[] = [];
@@ -43,53 +54,92 @@ afterEach(() => {
 });
 
 describe('createSessionForwardHandlers', () => {
-  it('sends the matched request to the mock server with the original url', async () => {
-    const calls = stubFetch(() => Response.json({ from: 'session' }, { status: 418 }));
-    const forwardHandlers = createSessionForwardHandlers(handlers, '/mogu/');
+  it('asks the mock server with the method and url only, then builds the answer itself', async () => {
+    const calls = stubFetch(
+      decided({
+        kind: 'answer',
+        key: KEY_GET,
+        params: { id: '7' },
+        answer: { kind: 'variant', variant: 'Success' },
+      }),
+    );
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu/');
 
     const response = await getResponse(
-      forwardHandlers,
+      sessionHandlers,
       new Request(`${API}/user/7?x=1`, { headers: { authorization: 'Bearer t' } }),
     );
 
-    expect(response?.status).toBe(418);
-    expect(await response?.json()).toEqual({ from: 'session' });
+    expect(response?.status).toBe(200);
     expect(calls).toHaveLength(1);
-    expect(new URL(calls[0].url).pathname).toBe('/mogu/__mogu/respond');
-    expect(calls[0].method).toBe('GET');
-    expect(calls[0].headers.get('x-mogu-url')).toBe(`${API}/user/7?x=1`);
-    expect(calls[0].headers.get('authorization')).toBe('Bearer t');
-    // Marked so the worker does not intercept the forwarded request itself.
+    expect(new URL(calls[0].url).pathname).toBe('/mogu/__mogu/decide');
+    expect(calls[0].method).toBe('POST');
+    expect(await calls[0].json()).toEqual({ method: 'GET', url: `${API}/user/7?x=1` });
+    expect(calls[0].headers.get('authorization')).toBeNull();
+    // Marked so the worker does not intercept the call itself.
     expect(calls[0].headers.get('accept')).toContain('msw/passthrough');
   });
 
-  it('keeps the method and the body', async () => {
-    const calls = stubFetch(() => new Response(null, { status: 201 }));
-    const forwardHandlers = createSessionForwardHandlers(handlers, '/mogu');
+  it('keeps the request body in the page and gives it to an Auto answer', async () => {
+    const calls = stubFetch(
+      decided({ kind: 'answer', key: KEY_POST, params: {}, answer: { kind: 'auto' } }),
+    );
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
 
-    await getResponse(
-      forwardHandlers,
+    const response = await getResponse(
+      sessionHandlers,
       new Request(`${API}/user`, { method: 'POST', body: JSON.stringify({ name: 'a' }) }),
     );
 
-    expect(calls[0].method).toBe('POST');
-    expect(await calls[0].json()).toEqual({ name: 'a' });
+    expect(await calls[0].json()).toEqual({ method: 'POST', url: `${API}/user` });
+    expect(response?.status).toBe(201);
+    expect(await response?.json()).toEqual({ echoed: { name: 'a' } });
   });
 
-  it('lets the request through when the session has no mock for it', async () => {
-    stubFetch(() => new Response(null, { status: 204, headers: { 'x-mogu-passthrough': '1' } }));
-    const forwardHandlers = createSessionForwardHandlers(handlers, '/mogu');
+  it('lets the request through, body intact, when the session has no mock for it', async () => {
+    stubFetch(decided({ kind: 'passthrough', reason: 'inactive' }));
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
+    const request = new Request(`${API}/user`, { method: 'POST', body: '{"name":"a"}' });
 
-    const response = await getResponse(forwardHandlers, new Request(`${API}/user/7`));
+    const response = await getResponse(sessionHandlers, request);
 
     expect(response?.headers.get('x-msw-intention')).toBe('passthrough');
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  it('answers a fail decision with a network error, not an HTTP status', async () => {
+    stubFetch(decided({ kind: 'answer', key: KEY_GET, params: {}, answer: { kind: 'fail' } }));
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
+
+    const response = await getResponse(sessionHandlers, new Request(`${API}/user/7`));
+
+    expect(response?.type).toBe('error');
+  });
+
+  it('answers unknown_session when the server no longer knows the session', async () => {
+    stubFetch(decided({ kind: 'unknownSession', session: 'gone' }));
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
+
+    const response = await getResponse(sessionHandlers, new Request(`${API}/user/7`));
+
+    expect(response?.status).toBe(404);
+    expect(((await response?.json()) as { error: string }).error).toBe('unknown_session');
+  });
+
+  it('shows the page a refusal of the mock server as it is', async () => {
+    stubFetch(() => Response.json({ error: 'session_required' }, { status: 400 }));
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
+
+    const response = await getResponse(sessionHandlers, new Request(`${API}/user/7`));
+
+    expect(response?.status).toBe(400);
   });
 
   it('does not touch a request no handler matches', async () => {
     const calls = stubFetch(() => new Response('{}'));
-    const forwardHandlers = createSessionForwardHandlers(handlers, '/mogu');
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
 
-    const response = await getResponse(forwardHandlers, new Request(`${API}/other`));
+    const response = await getResponse(sessionHandlers, new Request(`${API}/other`));
 
     expect(response).toBeUndefined();
     expect(calls).toHaveLength(0);
@@ -99,9 +149,9 @@ describe('createSessionForwardHandlers', () => {
     vi.stubGlobal('fetch', async () => {
       throw new TypeError('fetch failed');
     });
-    const forwardHandlers = createSessionForwardHandlers(handlers, '/mogu');
+    const sessionHandlers = createSessionForwardHandlers(handlers, '/mogu');
 
-    const response = await getResponse(forwardHandlers, new Request(`${API}/user/7`));
+    const response = await getResponse(sessionHandlers, new Request(`${API}/user/7`));
 
     expect(response?.type).toBe('error');
   });

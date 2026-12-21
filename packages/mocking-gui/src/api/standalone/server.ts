@@ -1,16 +1,15 @@
 import { createControlApi } from './control';
 import { isPreflight, preflightResponse, withCors } from './cors';
-import { ControlError, errorJson, json, readCookie, setHeaders } from './http';
+import { answerFromDecision } from './decision';
+import { ControlError, errorJson, json, readCookie, readJsonObject, setHeaders } from './http';
 import { createHandlerMatcher } from './matcher';
 import { listenNodeServer } from './nodeHttp';
-import { labelOf, resolveDecision } from './respond';
+import { buildAnswer, labelOfAnswer, planAnswer, statusOfAnswer } from './respond';
 import { appendLog, armAfter, createSessionStore, decide, releaseWaiters } from './session';
 import {
   CONTROL_PREFIX,
+  DECIDE_PATH,
   DEFAULT_SESSION_ID,
-  FORWARD_PASSTHROUGH_HEADER,
-  FORWARD_PATH,
-  FORWARD_URL_HEADER,
   SESSION_COOKIE,
   SESSION_HEADER,
   SESSION_PATH_PATTERN,
@@ -19,9 +18,16 @@ import {
 
 import type { HandlerEntry, HandlerMatch } from './matcher';
 import type { NodeServerHandle } from './nodeHttp';
-import type { Resolution, RunRequest } from './respond';
+import type { Plan, RunRequest } from './respond';
 import type { Session } from './session';
-import type { LogEntry, MockServer, MockServerOptions, UnmockedReason } from './types';
+import type {
+  DecideTarget,
+  LogEntry,
+  MockDecision,
+  MockServer,
+  MockServerOptions,
+  UnmockedReason,
+} from './types';
 import type { Scenario } from '../../types/handler';
 
 /** What answered one mock request: the response plus the facts the log keeps about it. */
@@ -152,7 +158,31 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     return { session: sessions.require(id), pathname };
   };
 
-  /** Decides and builds the answer for one mock request. */
+  /**
+   * Settles the answer of one request to a handler from the session alone:
+   * spends the rules it applies and arms the ones waiting for this handler.
+   */
+  const planFor = (
+    session: Session,
+    entry: HandlerEntry,
+  ): { plan: Plan; source: LogEntry['source']; ruleId: string | null } => {
+    const stored = session.configs[entry.key];
+    const decision = decide(session, entry.key);
+    armAfter(session, entry.key);
+    return {
+      plan: planAnswer(entry.handler, stored, decision),
+      source: decision.answerRule ? 'rule' : 'scenario',
+      ruleId: decision.answerRule?.id ?? decision.delayRule?.id ?? null,
+    };
+  };
+
+  const mockHeaders = (entry: HandlerEntry, variant: string, source: LogEntry['source']) => ({
+    'x-mogu-handler': encodeURIComponent(entry.handler.description ?? entry.handler.name),
+    'x-mogu-variant': encodeURIComponent(variant),
+    'x-mogu-source': source,
+  });
+
+  /** Decides and builds the answer for one mock request the server received itself. */
   const answer = async (
     session: Session,
     request: Request,
@@ -178,16 +208,22 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     }
 
     const { entry } = match;
-    const stored = session.configs[entry.key];
-    const decision = decide(session, entry.key);
-    armAfter(session, entry.key);
-    const source: LogEntry['source'] = decision.answerRule ? 'rule' : 'scenario';
-    const ruleId = decision.answerRule?.id ?? decision.delayRule?.id ?? null;
+    const { plan, source, ruleId } = planFor(session, entry);
+    const unanswered = (reason: UnmockedReason): Outcome => ({
+      response: unmockedResponse(method, pathname, reason, [entry.handler.name]),
+      entry,
+      source: 'unhandled',
+      variant: null,
+      ruleId: null,
+    });
 
-    let resolution: Resolution;
+    if (plan.kind === 'unmocked') return unanswered(plan.reason);
+
+    const variant = labelOfAnswer(plan.answer);
+    let response: Response | null;
     try {
       const run = toRunRequest(match, request, url, pathname, await readBody(request));
-      resolution = await resolveDecision(entry, stored, decision, run);
+      response = await buildAnswer(entry.handler, plan.answer, plan.delay, run);
     } catch (error) {
       return {
         response: errorJson(
@@ -197,30 +233,18 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
         ),
         entry,
         source,
-        variant: labelOf(entry, stored, decision),
+        variant,
         ruleId,
       };
     }
 
-    if (resolution.kind === 'unmocked') {
-      return {
-        response: unmockedResponse(method, pathname, resolution.reason, [entry.handler.name]),
-        entry,
-        source: 'unhandled',
-        variant: null,
-        ruleId: null,
-      };
-    }
+    if (!response) return unanswered('no_handler');
 
     return {
-      response: setHeaders(resolution.response, {
-        'x-mogu-handler': encodeURIComponent(entry.handler.description ?? entry.handler.name),
-        'x-mogu-variant': encodeURIComponent(resolution.variant),
-        'x-mogu-source': source,
-      }),
+      response: setHeaders(response, mockHeaders(entry, variant, source)),
       entry,
       source,
-      variant: resolution.variant,
+      variant,
       ruleId,
     };
   };
@@ -288,19 +312,111 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     return href === entry.runBase || href.startsWith(`${entry.runBase}/`);
   };
 
-  const respond = async (request: Request, sessionId: string): Promise<Response | null> => {
-    const url = new URL(request.url);
+  /**
+   * Decides how a session answers a request the app sends to its backend, from
+   * its method and url only, and records the decision in the session log.
+   */
+  const decideWithSource = (
+    target: DecideTarget,
+    sessionId: string,
+  ): { decision: MockDecision; source: LogEntry['source'] } => {
+    const url = new URL(target.url);
     const pathname = appPathname(url);
-    const match = matcher.match(request.method, pathname);
-    if (!match || !servesUrl(match.entry, url)) return null;
+    const match = matcher.match(target.method, pathname);
+    if (!match || !servesUrl(match.entry, url)) {
+      return { decision: { kind: 'passthrough', reason: 'no_handler' }, source: 'unhandled' };
+    }
 
+    const session = sessions.get(sessionId);
+    if (!session) {
+      return { decision: { kind: 'unknownSession', session: sessionId }, source: 'unhandled' };
+    }
+
+    const startedAt = performance.now();
+    const at = new Date().toISOString();
+    const screen = session.lastScreen;
+    session.requests += 1;
+
+    const { entry, params } = match;
+    const { plan, source, ruleId } = planFor(session, entry);
+    const answered = plan.kind === 'answer';
+
+    appendLog(session, entry.key, {
+      at,
+      durationMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      method: target.method.toUpperCase(),
+      path: pathname,
+      query: url.search,
+      handler: entry.handler.name,
+      operation: entry.handler.description ?? null,
+      source: answered ? source : 'unhandled',
+      variant: answered ? labelOfAnswer(plan.answer) : null,
+      ruleId: answered ? ruleId : null,
+      status: answered ? statusOfAnswer(entry.handler, plan.answer) : 501,
+      origin: target.origin ?? 'server',
+      screen,
+    });
+
+    if (!answered)
+      return { decision: { kind: 'passthrough', reason: plan.reason }, source: 'unhandled' };
+    return {
+      decision: {
+        kind: 'answer',
+        key: entry.key,
+        params,
+        answer: plan.answer,
+        ...(plan.delay !== undefined ? { delay: plan.delay } : {}),
+      },
+      source,
+    };
+  };
+
+  const decideRequest = (target: DecideTarget, sessionId: string): MockDecision =>
+    decideWithSource(target, sessionId).decision;
+
+  /**
+   * Answers a request the app sends to its backend, in this process. Decides
+   * first, from the method and url; only an answer reads the request, through a
+   * clone, so a request that is let through still has its body.
+   */
+  const respond = async (request: Request, sessionId: string): Promise<Response | null> => {
+    let decision: MockDecision;
+    let source: LogEntry['source'];
     try {
-      const outcome = await runMock(sessions.require(sessionId), request, url, pathname);
-      return outcome.source === 'unhandled' ? null : outcome.response;
+      ({ decision, source } = decideWithSource(
+        { method: request.method, url: request.url, origin: originOf(request) },
+        sessionId,
+      ));
     } catch (error) {
-      return error instanceof ControlError
-        ? errorJson(error.status, error.code, error.message, error.extra)
-        : errorJson(500, 'internal_error', error instanceof Error ? error.message : String(error));
+      return errorJson(
+        500,
+        'internal_error',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    if (decision.kind !== 'answer') return answerFromDecision(decision, () => null, request);
+
+    const entry = matcher.byKey(decision.key);
+    if (!entry) return null;
+    const url = new URL(request.url);
+    try {
+      const copy = request.clone();
+      const run = toRunRequest(
+        { entry, params: decision.params },
+        copy,
+        url,
+        appPathname(url),
+        await readBody(copy),
+      );
+      const response = await buildAnswer(entry.handler, decision.answer, decision.delay, run);
+      if (!response) return null;
+      return setHeaders(response, mockHeaders(entry, labelOfAnswer(decision.answer), source));
+    } catch (error) {
+      return errorJson(
+        500,
+        'handler_error',
+        error instanceof Error ? error.message : String(error),
+      );
     }
   };
 
@@ -316,14 +432,17 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     return json({ id, known: id !== null && sessions.get(id) !== null });
   };
 
-  /** `<control>/respond`: answers a browser request on behalf of the page's session. */
-  const forward = async (request: Request): Promise<Response> => {
-    const target = request.headers.get(FORWARD_URL_HEADER);
-    if (!target || !URL.canParse(target)) {
+  /**
+   * `POST <control>/decide`: tells the calling page how its session answers a
+   * request the page is about to send. Only `{ method, url }` of that request
+   * travel; the page builds the response itself from the decision.
+   */
+  const decideForPage = async (request: Request): Promise<Response> => {
+    if (request.method !== 'POST') {
       throw new ControlError(
-        400,
-        'invalid_request',
-        `"${FORWARD_URL_HEADER}" must carry the absolute url of the original request.`,
+        405,
+        'method_not_allowed',
+        `${request.method} is not supported on this path.`,
       );
     }
     const id = carriedSessionId(request);
@@ -334,25 +453,20 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
         `Send the session id in the "${SESSION_HEADER}" header or the "${SESSION_COOKIE}" cookie.`,
       );
     }
-
-    const headers = new Headers(request.headers);
-    headers.delete(FORWARD_URL_HEADER);
-    const original = new Request(target, {
-      method: request.method,
-      headers,
-      body: await readBody(request),
-    });
-
-    const answered = await respond(original, id);
-    return (
-      answered ??
-      new Response(null, { status: 204, headers: { [FORWARD_PASSTHROUGH_HEADER]: '1' } })
-    );
+    const { method, url } = await readJsonObject(request);
+    if (typeof method !== 'string' || !method || typeof url !== 'string' || !URL.canParse(url)) {
+      throw new ControlError(
+        400,
+        'invalid_body',
+        'Send the "method" and the absolute "url" of the original request.',
+      );
+    }
+    return json(decideRequest({ method, url, origin: 'browser' }, id));
   };
 
   const handleControl = (request: Request, url: URL): Response | Promise<Response> => {
     if (url.pathname === WHOAMI_PATH && request.method === 'GET') return whoami(request);
-    if (url.pathname === FORWARD_PATH) return forward(request);
+    if (url.pathname === DECIDE_PATH) return decideForPage(request);
     return control.handle(request, url);
   };
 
@@ -383,6 +497,7 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
   return {
     handle,
     respond,
+    decide: decideRequest,
 
     async listen(port = 0, host = '127.0.0.1') {
       if (nodeServer) throw new Error('[MockingGUI] The mock server is already listening.');
