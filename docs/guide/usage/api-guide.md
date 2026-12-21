@@ -269,7 +269,7 @@ export {
 const mockingConfig = { mocks, experimental: { session: { endpoint: '/mogu' } } };
 ```
 
-With `experimental.session`, a page that carries a session hands every request a handler matches to the mounted server, so the session is the only place its mock state lives: a change applies to the next request, in the browser and on the server, without a reload. A page without a session behaves as before and uses the panel state of its tab.
+With `experimental.session`, a page that carries a session asks the mounted server how its session answers every request a handler matches (`POST <endpoint>/__mogu/decide` with the method and url) and builds that answer in its worker, so the session is the only place its mock state lives: a change applies to the next request, in the browser and on the server, without a reload. The request itself never leaves the page. A page without a session behaves as before and uses the panel state of its tab.
 
 ```typescript
 import {
