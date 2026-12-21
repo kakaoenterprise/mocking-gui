@@ -159,56 +159,45 @@ The GUI panel keeps the browser and the server in step through one cookie, `mock
 
 ### `createMockServer` (experimental)
 
-Runs the mocks as an HTTP server outside the app under test. It reads the same `mocks` and scenarios as the worker and `setupMockingServer`, but keeps the mock state **per session**, so one server can serve several test workers, capture jobs or agents at the same time. The app carries no mock code: its API base URL points at the server.
+Creates the store of mock **sessions** an app serves from its own route. Each session is an independent mock state (a scenario plus the picks laid over it), so one running app can serve several test workers, capture jobs or agents at the same time. It reads the same `mocks` and scenarios as the worker and `setupMockingServer`.
+
+The store only decides. For each request the app sends to its backend it answers, from the method and url alone, which answer the session gives (`decide`). The server render's interceptor ([`installMockingServer`](#installmockingserver-experimental)) and the page's worker build the response themselves from that decision with their own handlers, so a request that is let through keeps its body and a `fail` answer is a real network error where it runs. The store is reached over HTTP through a route of the app; see [Sessions inside the app](#sessions-inside-the-app).
 
 ```typescript
 import { createMockServer } from '@kakaocloud/mocking-gui/experimental';
 
-const server = createMockServer({
-  mocks: registry.handlers,
+const mockServer = createMockServer({
+  mocks: registry.handlers, // the same list the app passes to installMockingServer and MockingConfig
   scenarios: [listed, empty],
-  baseUrl: 'https://api.example.com', // base the handler urls were written with
-  defaultScenario: 'listed', // optional: serves requests that carry no session value
 });
-
-const { url } = await server.listen(4010); // Node.js 22.3 or later, binds 127.0.0.1 by default
-await server.close();
-
-// Without a socket: answers a web Request (unit tests, other runtimes)
-const response = await server.handle(new Request('http://mock.test/api/users'));
 ```
 
-**Which session a request belongs to.** The first match wins:
+A handler matches a request by its whole url, host included, the same way MSW matches it when the answer is built. A path-only handler url (`/api/users`) matches on the request's own origin. When two handlers share a method and url, the first one answers.
 
-1. the `x-mogu-session` request header
-2. a `/s/<session id>` path prefix, for an app that can only be given a URL (a built bundle)
-3. the `mogu_session` cookie
-4. the `default` session, when `defaultScenario` is set. Without it the request gets a 400.
+**Control API.** Plain HTTP under `<basePath>/__mogu`, so a test runner, a script and an agent all drive a session the same way.
 
-**Control API.** Plain HTTP under `/__mogu`, so a test runner, a script and an agent all drive the server the same way.
+| Call                                                          | What it does                                                                                                                           |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /__mogu/health`                                          | Counts of handlers, scenarios and sessions, and the `root` folder the store was created with                                           |
+| `GET /__mogu/handlers`, `GET /__mogu/scenarios`               | The names the calls below accept                                                                                                       |
+| `POST /__mogu/sessions`                                       | Creates a session from a `scenario`, from a copy of another session (`from`) or from explicit `configs`. Returns its header and cookie |
+| `GET /__mogu/sessions`, `GET` / `DELETE /__mogu/sessions/:id` | Lists the sessions, reads one session's state, removes it                                                                              |
+| `PUT /__mogu/sessions/:id/scenario`                           | Replaces the session's scenario and drops its picks                                                                                    |
+| `POST` / `DELETE /__mogu/sessions/:id/picks`                  | Lays one override over the scenario, or clears all of them                                                                             |
+| `POST /__mogu/sessions/:id/mark`                              | Labels the requests that follow with a screen name                                                                                     |
+| `GET /__mogu/sessions/:id/log`                                | The requests the session decided: path, handler, variant, status, and whether the page or the server render sent it                    |
+| `GET /__mogu/sessions/:id/wait`                               | Responds once a handler has been requested the given number of times                                                                   |
 
-| Call                                                          | What it does                                                                                                                                              |
-| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /__mogu/health`                                          | Counts of handlers, scenarios and sessions, and the `root` folder the server was started with                                                             |
-| `GET /__mogu/handlers`, `GET /__mogu/scenarios`               | The names the calls below accept                                                                                                                          |
-| `POST /__mogu/sessions`                                       | Creates a session from a `scenario`, from a copy of another session (`from`) or from explicit `configs`. Returns the header, cookie and URL prefix for it |
-| `GET /__mogu/sessions`, `GET` / `DELETE /__mogu/sessions/:id` | Lists the sessions, reads one session's state, removes it                                                                                                 |
-| `PUT /__mogu/sessions/:id/scenario`                           | Replaces the session's scenario and drops its picks                                                                                                       |
-| `POST` / `DELETE /__mogu/sessions/:id/picks`                  | Lays one override over the scenario, or clears all of them                                                                                                |
-| `POST /__mogu/sessions/:id/mark`                              | Labels the requests that follow with a screen name                                                                                                        |
-| `GET /__mogu/sessions/:id/log`                                | The requests the session answered: path, handler, variant, status, duration, and whether a browser or a server sent it                                    |
-| `GET /__mogu/sessions/:id/wait`                               | Responds once a handler has answered the given number of requests                                                                                         |
-
-A pick names a `handler` and one answer: `variant`, `auto: true`, an inline `response` or `fail: 'network'`. It may add `delay` (ms, also valid on its own), `after` (apply only once another handler has been requested) and `times` (stop after that many requests).
+A pick names a `handler` and exactly one answer: `variant`, `auto: true`, an inline `response` or `fail: 'network'`. It may add `delay` (ms before that answer) and `times` (it stops after answering that many requests, and the pick below it or the scenario answers again). The newest pick with `times` left answers.
 
 ```sh
-curl -X POST "$MOCK/__mogu/sessions/$SESSION/picks" -H 'content-type: application/json' \
+curl -X POST "$APP/mogu/__mogu/sessions/$SESSION/picks" -H 'content-type: application/json' \
   -d '{ "handler": "Users", "response": { "status": 500, "body": { "code": "INTERNAL" } }, "times": 1 }'
 ```
 
-- A request that no enabled mock answers gets a **501** with the reason and the nearest handler names. The server never passes a request through to a real backend, and it does not serve Swagger handlers.
+- A request no enabled mock answers goes to the real backend. The log records it with `source: 'passthrough'` and no status. Swagger handler configs are not answered by a session.
+- The log has no status for an Auto answer either: the session decides it, but the response function runs where the request is.
 - A handler may define `respond(request, { params })`, which returns a web `Response`. A stream body is sent chunk by chunk, which is how a streaming or file response is mocked.
-- The control API has no authentication, and CORS allows any origin with credentials. Use the server for local development and tests only, and keep the loopback bind.
 
 ### `installMockingServer` (experimental)
 
@@ -299,7 +288,7 @@ await session.close();
 | No browser automation library | Call the control API directly: `POST /mogu/__mogu/sessions`, `POST …/sessions/:id/picks`, `GET …/log`                                     |
 | Unknown or deleted session    | A request a handler matches is answered with `404 unknown_session`, not by the real backend, so a stale id cannot pass a test by accident |
 
-The mounted route answers browser calls from the app's own origin only. A page on another origin (another website open in the same browser, or another port of the same machine) gets `403 cross_origin`; callers that send no `Origin`, such as a test runner or server code, are not affected. To let another origin in, list it: `mountMockServer(mockServer, { basePath: '/mogu', allowedOrigins: ['http://localhost:3001'] })`.
+The mounted route answers browser calls from the app's own origin only. A page on another origin (another website open in the same browser, or another port of the same machine) gets `403 cross_origin`; callers that send no `Origin`, such as a test runner or server code, are not affected.
 
 Inside a session the panel shows the session id and locks the API, Swagger and Scenario tabs: the page's responses come from the session, so the tab's own handler state is not in use.
 

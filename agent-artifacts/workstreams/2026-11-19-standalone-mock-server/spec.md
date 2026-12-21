@@ -10,6 +10,8 @@ related_adr: ADR-0016
 
 # Standalone mock server — Spec
 
+> **2026-12-21**: 별도 서버 모드(`listen()`, `/s/<id>`, `defaultScenario`, 501 응답, CORS, `baseUrl`)와 pick의 `after`·지연만 있는 pick은 지웠습니다. session 저장소와 조작 API는 앱 안 경로(ADR-0017)에서 쓰입니다. 근거와 변경 표는 `executions/2026-12-21-in-app-only-simplification.md`에 있습니다. 아래 본문은 작성 당시 그대로입니다.
+
 ## 1. 목표
 
 1. 기존 `mocks`와 시나리오를 고치지 않고 앱 밖의 서버 프로세스에서 응답합니다.

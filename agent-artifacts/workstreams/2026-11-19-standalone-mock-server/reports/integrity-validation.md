@@ -11,6 +11,8 @@ related_adr: ADR-0016-standalone-mock-server
 
 # Integrity Validation Report
 
+> **2026-12-21**: this report validates the standalone server as of 2026-11-19. That mode was removed on 2026-12-21 (`../executions/2026-12-21-in-app-only-simplification.md`); its socket, path-prefix and CORS checks no longer apply.
+
 Scope: `createMockServer` under `src/api/standalone/`, exported from
 `./experimental` only; `responseVariantsFn` allowed to be async, with the
 existing Auto handler awaiting it; the `createMockServer` section in the API

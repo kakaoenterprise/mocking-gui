@@ -2,18 +2,20 @@
 version: 1.0.0
 name: 'ADR-0016: Standalone mock server with per-session state (experimental)'
 type: adr
-status: proposed
+status: superseded
 run_id: 2026-11-19-standalone-mock-server
 description: 'Add a mock server that runs outside the host app, keeps the mock state per session id and is driven over HTTP; ship it only from ./experimental'
 ---
 
 # ADR-0016: Standalone mock server with per-session state (experimental)
 
-**Status**: Proposed
+**Status**: Superseded by ADR-0017 (2026-12-21)
 **Date**: 2026-11-19
-**Deciders**: Project Owner, reviewers of the pull request that introduces this ADR
-**Affected Stakeholders**: Library users who run E2E tests, capture tools or AI agents against a mocked app; Release Manager
-**Links**: `agent-artifacts/workstreams/2026-11-19-standalone-mock-server/spec.md` · ADR-0001 · ADR-0007 · ADR-0008
+
+> The session store, the control API and the pick format decided here live on inside the app (ADR-0017). The standalone server — `listen()`, the `/s/<id>` url prefix, `defaultScenario`, `501` answers, CORS and `baseUrl` — was removed on 2026-12-21, and the pick lost `after` and delay-only picks. See `agent-artifacts/workstreams/2026-11-19-standalone-mock-server/executions/2026-12-21-in-app-only-simplification.md`. The text below is kept as decided.
+> **Deciders**: Project Owner, reviewers of the pull request that introduces this ADR
+> **Affected Stakeholders**: Library users who run E2E tests, capture tools or AI agents against a mocked app; Release Manager
+> **Links**: `agent-artifacts/workstreams/2026-11-19-standalone-mock-server/spec.md` · ADR-0001 · ADR-0007 · ADR-0008
 
 ---
 

@@ -16,7 +16,10 @@ current_phase: 3
 status: awaiting_approval
 
 decisions:
-  - ADR-0016-standalone-mock-server
+  - ADR-0016-standalone-mock-server # superseded by ADR-0017 on 2026-12-21
+
+executions:
+  - executions/2026-12-21-in-app-only-simplification.md
 
 risks:
   - name: 'Browser bundles that use the scenario API now load the mock server code'
@@ -24,7 +27,7 @@ risks:
     mitigation: 'No Node import in the module graph; entry layout for Node-only pre-release features is an open question in ADR-0016'
   - name: 'Unauthenticated control API'
     severity: medium
-    mitigation: 'listen() binds 127.0.0.1 by default; documented as local development and test only'
+    mitigation: 'Served only from a route of the app, which rejects other origins; the standalone listen() server was removed on 2026-12-21'
   - name: 'Performance figures were taken before the code moved under ./experimental'
     severity: low
     mitigation: 'After the move the unit tests, the consumer typecheck and unit tests, and the E2E suite on both paths were run again (reports/integrity-validation.md)'
