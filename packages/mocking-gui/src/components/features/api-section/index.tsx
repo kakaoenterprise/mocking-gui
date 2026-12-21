@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+
 import { usePanelStore } from '@store/usePanelStore';
 
 import APIList from './api-list';
@@ -10,6 +12,7 @@ const ApiSection = () => {
   const toggleActiveOnly = usePanelStore(state => state.toggleActiveOnly);
   const methodFilter = usePanelStore(state => state.apiMethodFilter);
   const setMethodFilter = usePanelStore(state => state.setApiMethodFilter);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const onChangeSearchValue = (value: string) => {
     const normalizedSearch = value?.toLowerCase() ?? '';
@@ -25,8 +28,11 @@ const ApiSection = () => {
         onChangeMethodFilter={setMethodFilter}
         isActiveOnly={isActiveOnly}
         onToggleActiveOnly={toggleActiveOnly}
+        findScopeRef={listRef}
       />
-      <APIList search={search} isActiveOnly={isActiveOnly} methodFilter={methodFilter} />
+      <div ref={listRef}>
+        <APIList search={search} isActiveOnly={isActiveOnly} methodFilter={methodFilter} />
+      </div>
     </div>
   );
 };

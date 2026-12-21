@@ -253,3 +253,17 @@
     --sidebar-ring: oklch(0.556 0 0);
   }
 }
+
+/*
+ * Panel find bar matches (CSS Custom Highlight API). Names match FIND_HIGHLIGHT in
+ * constants/find.ts. These rules must live in the shadow-root stylesheet to paint the panel.
+ */
+::highlight(mocking-gui-find-match) {
+  background-color: #fde047;
+  color: #0f172a;
+}
+
+::highlight(mocking-gui-find-active) {
+  background-color: #fb923c;
+  color: #0f172a;
+}

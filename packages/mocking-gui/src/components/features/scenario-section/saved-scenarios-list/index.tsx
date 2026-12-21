@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import SearchInput from '@components/common/SearchInput';
 import { Card } from '@components/ui/Card';
+import { FIND_EXCLUDE_PROPS } from '@constants/find';
 import { useHandlerStore } from '@store/useHandlerStore';
 import {
   decodeScenarioAsync,
@@ -34,6 +35,7 @@ const SavedScenariosList = () => {
   const [isImportSectionVisible, setIsImportSectionVisible] = useState(false);
   const [expandedScenarioId, setExpandedScenarioId] = useState<string | null>(null);
   const [searchKeyword, setSearchKeyword] = useState('');
+  const listRef = useRef<HTMLDivElement>(null);
 
   const filteredScenarios = useMemo(
     () => filterScenariosByKeyword(scenarios, searchKeyword),
@@ -151,11 +153,12 @@ const SavedScenariosList = () => {
             onChange={setSearchKeyword}
             placeholder="Search scenarios by method, name or url"
             aria-label="Search saved scenarios"
+            findScopeRef={listRef}
           />
         </div>
       )}
 
-      <Card className="flex flex-col gap-4 border-none bg-panel">
+      <Card ref={listRef} className="flex flex-col gap-4 border-none bg-panel">
         {filteredScenarios.map(scenario => {
           const isActive = activeScenarioId === scenario.id;
 
@@ -178,7 +181,10 @@ const SavedScenariosList = () => {
           );
         })}
         {(!scenarios || scenarios.length === 0) && (
-          <article className="col-span-full py-16 text-center rounded-lg bg-muted">
+          <article
+            {...FIND_EXCLUDE_PROPS}
+            className="col-span-full py-16 text-center rounded-lg bg-muted"
+          >
             <Plus className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
             <p className="text-sm text-muted-foreground">No saved scenarios.</p>
             <p className="text-xs text-muted-foreground mt-1">
@@ -187,7 +193,7 @@ const SavedScenariosList = () => {
           </article>
         )}
         {scenarios.length > 0 && filteredScenarios.length === 0 && (
-          <p className="py-8 text-center text-sm text-muted-foreground">
+          <p {...FIND_EXCLUDE_PROPS} className="py-8 text-center text-sm text-muted-foreground">
             No scenarios match "{searchKeyword}".
           </p>
         )}
