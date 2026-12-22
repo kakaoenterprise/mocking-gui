@@ -223,6 +223,7 @@ export async function register() {
 
 - `context` tells the interceptor which browser request a backend request belongs to. `contextFromHeaders` reads the session id (`x-mogu-session` header, then `mogu_session` cookie) and the cookie string from web `Headers` or Node's `req.headers`.
 - `context` is read only for a backend request that a handler matches by method and url. A static or ISR page that fetches other urls is not affected by the installation.
+- When `context` throws, the request goes to the real backend and the first such failure of the process is logged with `console.warn`, naming the request and the reason.
 - A static or ISR page (`export const revalidate = …`) that fetches a url a handler matches still reads `context` while it is regenerated, and Next.js fails that render when `headers()` is called ("Page changed from static to dynamic at runtime"): the page keeps its old HTML. Make such a page dynamic while you mock it.
 - On a Node server you run yourself (Express, a custom server), wrap the request handling instead and leave `context` out: `withMockingContext(contextFromHeaders(req.headers), () => handle(req, res))`.
 - `msw/node` is loaded from the dependencies of the working directory. Pass `setupServer` yourself when `msw` is installed somewhere else.
@@ -289,6 +290,8 @@ await session.close();
 | Unknown or deleted session    | A request a handler matches is answered with `404 unknown_session`, not by the real backend, so a stale id cannot pass a test by accident |
 
 The mounted route answers browser calls from the app's own origin only. A page on another origin (another website open in the same browser, or another port of the same machine) gets `403 cross_origin`; callers that send no `Origin`, such as a test runner or server code, are not affected.
+
+A page waits up to 3 seconds for `whoami`. Without an answer it runs without a session, as if `experimental.session` were not set, and logs a warning.
 
 Inside a session the panel shows the session id and locks the API, Swagger and Scenario tabs: the page's responses come from the session, so the tab's own handler state is not in use.
 

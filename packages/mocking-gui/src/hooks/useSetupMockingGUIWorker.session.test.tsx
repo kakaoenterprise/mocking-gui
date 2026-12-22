@@ -148,6 +148,43 @@ describe('useSetupMockingGUIWorker — session mode', () => {
     expect(ready.at(-1)).toBe(true);
   });
 
+  it('holds off the tab handlers when the endpoint is set after mount, until it answers', async () => {
+    const { default: useSetupMockingGUIWorker } = await import('./useSetupMockingGUIWorker');
+    const Boundary = ({ config }: { config: MockingConfig }) => {
+      const state = useSetupMockingGUIWorker(config);
+      ready.push(state.isReady);
+      sessionIds.push(state.sessionId);
+      return null;
+    };
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root?.render(<Boundary config={{ mocks }} />);
+    });
+    expect(probeSession).not.toHaveBeenCalled();
+    const installedBefore = resetHandlers.mock.calls.length;
+    expect(installedBefore).toBeGreaterThan(0);
+
+    let answer: (id: string | null) => void = () => {};
+    probeAnswer = new Promise(resolve => {
+      answer = resolve;
+    });
+    const withSession = { mocks, experimental: { session: { endpoint: '/mogu' } } };
+    await act(async () => {
+      root?.render(<Boundary config={withSession} />);
+    });
+
+    // Asked, and nothing installed from the tab's state while the answer is pending.
+    expect(probeSession).toHaveBeenCalledWith('/mogu');
+    expect(resetHandlers.mock.calls.length).toBe(installedBefore);
+
+    await act(async () => {
+      answer('abc123');
+    });
+
+    expect(resetHandlers.mock.calls.at(-1)).toEqual([forwardMarker]);
+    expect(sessionIds.at(-1)).toBe('abc123');
+  });
+
   it('keeps on-demand handlers after the forwarding handlers', async () => {
     probeAnswer = Promise.resolve('abc123');
     const onDemand = { kind: 'on-demand' } as unknown as NonNullable<

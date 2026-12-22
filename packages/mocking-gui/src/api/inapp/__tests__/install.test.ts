@@ -1,7 +1,7 @@
 // @vitest-environment node
 import http from 'node:http';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { HandlerType } from '../../../types/handler';
 import { encodeSyncState } from '../../../utils/browser/cookie';
@@ -128,7 +128,15 @@ describe('installMockingServer — panel cookie state', () => {
 
     expect((await fetchUser()).body).toEqual({ source: 'mock', variant: 'Success' });
     cookie = null;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect((await fetchUser()).body).toEqual({ source: 'real' });
+    expect((await fetchUser()).body).toEqual({ source: 'real' });
+
+    // The first failure is reported, with the request and the reason; not every one.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain(`GET ${BACKEND}/user/1`);
+    expect(String(warn.mock.calls[0][0])).toContain('outside a request scope');
+    warn.mockRestore();
   });
 
   it('asks for the browser request only when a handler matches the method and url', async () => {

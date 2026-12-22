@@ -31,10 +31,16 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   const [isHandlersReady, setIsHandlersReady] = useState(false);
   const handlersReadyRef = useRef(false);
   const [isMockingReady, setIsMockingReady] = useState(false);
-  // `undefined` until the app's mock server has been asked; `null` when this page has no session.
-  const [mockSessionId, setMockSessionId] = useState<string | null | undefined>(
-    sessionEndpoint ? undefined : null,
-  );
+  // The answer of the app's mock server, kept with the endpoint it came from.
+  const [probe, setProbe] = useState<{ endpoint: string; id: string | null } | null>(null);
+  // `undefined` until the current endpoint has answered; `null` when this page has no session.
+  // Derived during render, so an endpoint set after mount is "not asked yet" in the
+  // very render it appears, before any effect could install the tab's handlers.
+  const mockSessionId: string | null | undefined = !sessionEndpoint
+    ? null
+    : probe?.endpoint === sessionEndpoint
+      ? probe.id
+      : undefined;
   const [worker, setWorker] = useState<Worker | null>(null);
   const [error, setError] = useState<Error | null>(null);
 
@@ -151,15 +157,12 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   ]);
 
   useEffect(() => {
-    if (!sessionEndpoint) {
-      setMockSessionId(null);
-      return;
-    }
+    if (!sessionEndpoint) return;
     let cancelled = false;
-    // Asked once per mount: a session is attached before the page loads (a cookie
+    // Asked once per endpoint: a session is attached before the page loads (a cookie
     // or a header set by the automation tool), so it does not change afterwards.
     probeSession(sessionEndpoint).then(id => {
-      if (!cancelled) setMockSessionId(id);
+      if (!cancelled) setProbe({ endpoint: sessionEndpoint, id });
     });
     return () => {
       cancelled = true;

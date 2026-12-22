@@ -11,21 +11,42 @@ import type { HttpHandler } from 'msw';
 const trimEndpoint = (endpoint: string): string => endpoint.replace(/\/+$/, '');
 
 /**
+ * How long a page waits for `whoami`. The page shows its loading screen until
+ * the answer is in, so a route that never answers (a proxy that holds the
+ * request) must not keep it there.
+ */
+export const PROBE_TIMEOUT_MS = 3000;
+
+const isTimeout = (error: unknown): boolean =>
+  error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+
+/**
  * Asks the app's mock server which session this page belongs to. The request
  * carries the page's cookies and any header the automation tool adds, so the
  * page itself does not have to know the id. Resolves to `null` when the page has
- * no session, the session is unknown, or the mock server is not mounted.
+ * no session, the session is unknown, the mock server is not mounted, or it does
+ * not answer within `timeoutMs`.
  */
-export const probeSession = async (endpoint: string): Promise<string | null> => {
+export const probeSession = async (
+  endpoint: string,
+  { timeoutMs = PROBE_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<string | null> => {
+  const url = `${trimEndpoint(endpoint)}${WHOAMI_PATH}`;
   try {
-    const response = await fetch(`${trimEndpoint(endpoint)}${WHOAMI_PATH}`, {
+    const response = await fetch(url, {
       headers: { accept: 'application/json' },
       cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as { id?: unknown; known?: unknown };
     return typeof body.id === 'string' && body.known === true ? body.id : null;
-  } catch {
+  } catch (error) {
+    if (isTimeout(error)) {
+      console.warn(
+        `[MockingGUI] ${url} did not answer within ${timeoutMs} ms, so this page runs without a mock session.`,
+      );
+    }
     return null;
   }
 };

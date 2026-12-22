@@ -180,4 +180,24 @@ describe('probeSession', () => {
     });
     expect(await probeSession('http://app.test/mogu')).toBeNull();
   });
+
+  it('gives up and runs without a session when whoami does not answer in time', async () => {
+    // A route held by a proxy: the request never settles unless it is aborted.
+    vi.stubGlobal(
+      'fetch',
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const startedAt = performance.now();
+    expect(await probeSession('http://app.test/mogu', { timeoutMs: 40 })).toBeNull();
+
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('did not answer within 40 ms');
+    warn.mockRestore();
+  });
 });

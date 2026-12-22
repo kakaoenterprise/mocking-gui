@@ -164,11 +164,28 @@ const createInstallation = (
     return converted;
   };
 
-  const resolveContext = async (): Promise<MockingRequestContext | null> => {
+  let warnedContext = false;
+
+  /**
+   * The browser request being rendered, or `null`. A resolver that throws is
+   * outside a browser request (build-time render, background work), or in a
+   * static or ISR render that may not read the request: the backend request goes
+   * through, and the first such failure is reported so the passthrough can be traced.
+   */
+  const resolveContext = async (request: Request): Promise<MockingRequestContext | null> => {
     try {
       return (await (options.context ?? currentMockingContext)()) ?? null;
-    } catch {
-      // Outside a browser request (build-time render, background work): nothing to apply.
+    } catch (error) {
+      if (!warnedContext) {
+        warnedContext = true;
+        console.warn(
+          `[MockingGUI Server] The context resolver failed for ${request.method} ${request.url}, ` +
+            `so the request went to the real backend: ${error instanceof Error ? error.message : String(error)}. ` +
+            'This is expected outside a browser request (build, background work). A static or ISR ' +
+            'page that fetches a mocked url fails this way; make it dynamic while it is mocked. ' +
+            'Shown once per process.',
+        );
+      }
       return null;
     }
   };
@@ -181,7 +198,7 @@ const createInstallation = (
       // Checked before the context: reading it is what a static render must not do.
       if (!canAnswer(request)) return passthrough();
 
-      const context = await resolveContext();
+      const context = await resolveContext(request);
       if (!context) return passthrough();
 
       if (context.sessionId && options.sessions) {
