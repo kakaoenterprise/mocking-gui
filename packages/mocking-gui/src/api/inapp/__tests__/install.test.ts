@@ -28,6 +28,9 @@ let installed: InstalledMockingServer | null = null;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+const TAB_A = '11111111-1111-4111-8111-111111111111';
+const TAB_B = '22222222-2222-4222-8222-222222222222';
+
 const cookieFor = (variant: string): string => {
   const configs: Record<string, StoredHandlerVariants> = {
     [getHandlerKey(userHandler)]: { active: true, type: HandlerType.MANUAL, variant, delay: 0 },
@@ -330,6 +333,7 @@ describe('request context', () => {
     expect(contextFromHeaders(headers)).toEqual({
       cookie: 'mogu_session=fromCookie',
       sessionId: 'fromHeader',
+      tab: null,
     });
   });
 
@@ -337,6 +341,7 @@ describe('request context', () => {
     expect(contextFromHeaders({ cookie: 'a=1; mogu_session=s1' })).toEqual({
       cookie: 'a=1; mogu_session=s1',
       sessionId: 's1',
+      tab: null,
     });
   });
 
@@ -344,8 +349,28 @@ describe('request context', () => {
     expect(contextFromHeaders(new Headers({ cookie: 'a=1' }))).toEqual({
       cookie: 'a=1',
       sessionId: null,
+      tab: null,
     });
-    expect(contextFromHeaders(new Headers())).toEqual({ cookie: null, sessionId: null });
+    expect(contextFromHeaders(new Headers())).toEqual({
+      cookie: null,
+      sessionId: null,
+      tab: null,
+    });
+  });
+
+  it('reads the tab from the header before the cookie', () => {
+    const cookie = `mogu_tab=${TAB_B}.3`;
+    expect(contextFromHeaders(new Headers({ cookie, 'x-mogu-tab': `${TAB_A}.7` })).tab).toEqual({
+      id: TAB_A,
+      revision: 7,
+    });
+    expect(contextFromHeaders({ cookie }).tab).toEqual({ id: TAB_B, revision: 3 });
+  });
+
+  it('ignores a malformed tab', () => {
+    for (const value of ['abc.1', `${TAB_A}`, `${TAB_A}.x`, `${TAB_A}.-1`, '']) {
+      expect(contextFromHeaders(new Headers({ 'x-mogu-tab': value })).tab).toBeNull();
+    }
   });
 
   it('is only visible inside withMockingContext', async () => {
@@ -355,5 +380,125 @@ describe('request context', () => {
       expect(currentMockingContext()).toEqual({ sessionId: 's1' });
     });
     expect(currentMockingContext()).toBeNull();
+  });
+});
+
+describe('installMockingServer — tab sessions (ADR-0018)', () => {
+  const configsFor = (variant: string): Record<string, StoredHandlerVariants> => ({
+    [getHandlerKey(userHandler)]: { active: true, type: HandlerType.MANUAL, variant, delay: 0 },
+  });
+
+  const putTab = async (
+    sessions: ReturnType<typeof createMockServer>,
+    id: string,
+    revision: number,
+    variant: string,
+  ) => {
+    const response = await sessions.handle(
+      new Request(`http://mogu.test/__mogu/tabs/${id}`, {
+        method: 'POST',
+        body: JSON.stringify({ revision, configs: configsFor(variant) }),
+      }),
+    );
+    return (await response.json()) as { applied: boolean };
+  };
+
+  it('answers each tab from its own copy, whatever the sync cookie says', async () => {
+    const sessions = createMockServer({ mocks: [userHandler] });
+    await putTab(sessions, TAB_A, 1, 'Error');
+    await putTab(sessions, TAB_B, 1, 'Success');
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const results = await Promise.all(
+      Array.from({ length: 50 }, (_, index) => {
+        const [tab, expected] = index % 2 ? [TAB_A, 'Error'] : [TAB_B, 'Success'];
+        return withMockingContext(
+          { tab: { id: tab, revision: 1 }, cookie: cookieFor('Success') },
+          async () => {
+            await sleep(Math.random() * 10);
+            return { expected, ...(await fetchUser()) };
+          },
+        );
+      }),
+    );
+
+    expect(results.filter(result => result.body.variant === result.expected)).toHaveLength(50);
+  });
+
+  it('gives an agent session priority over the tab', async () => {
+    const sessions = createMockServer({
+      mocks: [userHandler],
+      scenarios: [scenarioOf('fail', 'Error')],
+    });
+    await putTab(sessions, TAB_A, 1, 'Success');
+    const created = await sessions.handle(
+      new Request('http://mogu.test/__mogu/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ scenario: 'fail' }),
+      }),
+    );
+    const { id } = (await created.json()) as { id: string };
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const result = await withMockingContext(
+      { sessionId: id, tab: { id: TAB_A, revision: 1 } },
+      fetchUser,
+    );
+
+    expect(result.body).toEqual({ source: 'mock', variant: 'Error' });
+  });
+
+  it('waits for a copy that is behind the revision the request names', async () => {
+    const sessions = createMockServer({ mocks: [userHandler] });
+    await putTab(sessions, TAB_A, 1, 'Success');
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const pending = withMockingContext({ tab: { id: TAB_A, revision: 2 } }, fetchUser);
+    await sleep(20);
+    await putTab(sessions, TAB_A, 2, 'Error');
+
+    expect((await pending).body).toEqual({ source: 'mock', variant: 'Error' });
+  });
+
+  it('renders from the copy it has when the tab never catches up, and says so once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sessions = createMockServer({ mocks: [userHandler] });
+    await putTab(sessions, TAB_A, 1, 'Error');
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const startedAt = Date.now();
+    const first = await withMockingContext({ tab: { id: TAB_A, revision: 5 } }, fetchUser);
+    await withMockingContext({ tab: { id: TAB_A, revision: 5 } }, fetchUser);
+
+    expect(first.body).toEqual({ source: 'mock', variant: 'Error' });
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2 * 300 - 10);
+    expect(warn.mock.calls.filter(([text]) => String(text).includes(TAB_A))).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it('answers an unknown tab from the handlers defaults, not with an error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sessions = createMockServer({ mocks: [userHandler] });
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    const result = await withMockingContext(
+      { tab: { id: TAB_A, revision: 0 }, cookie: cookieFor('Error') },
+      fetchUser,
+    );
+
+    // Handlers are off by default, so the request reaches the backend; the sync cookie is not used.
+    expect(result).toEqual({ status: 200, body: { source: 'real' } });
+    warn.mockRestore();
+  });
+
+  it('keeps the sync cookie path when the server has no session store', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    const result = await withMockingContext(
+      { tab: { id: TAB_A, revision: 1 }, cookie: cookieFor('Error') },
+      fetchUser,
+    );
+
+    expect(result.body).toEqual({ source: 'mock', variant: 'Error' });
   });
 });

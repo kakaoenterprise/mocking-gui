@@ -156,6 +156,7 @@ The GUI panel keeps the browser and the server in step through one cookie, `mock
 - The value uses only characters that `encodeURIComponent` leaves untouched, so cookie APIs that re-serialize values (such as Next.js `cookies().toString()`) pass it through unchanged.
 - If your project never calls `setupMockingServer`, pass `ssrSync: false` in `MockingConfig`. The cookie is then not written at all, and any `mocking_gui_sync*` cookie an earlier version left behind is removed on the next panel change.
 - Panel state is kept per browser tab, but cookies are shared by every tab of the site, so the cookie reflects **the tab that last wrote it** — including a tab that just opened with the defaults. A tab writes the cookie again when it becomes visible, but a server render can still show another tab's state (for example with two windows side by side); see [Server render shows another tab's handler state](../troubleshooting#server-render-shows-another-tab-s-handler-state).
+- A page that sets `experimental.session.endpoint` does not write this cookie and removes one left behind: its server render reads the tab's state from the mounted server instead. See [Tab sessions](#tab-sessions).
 
 ### `createMockServer` (experimental)
 
@@ -201,7 +202,7 @@ curl -X POST "$APP/mogu/__mogu/sessions/$SESSION/picks" -H 'content-type: applic
 
 ### `installMockingServer` (experimental)
 
-Installs server-side mocking **once** for the process. Nothing is switched per request: every backend request the server sends is answered from the browser request that is being rendered — its mock session when it carries one, the panel cookie (`mocking_gui_sync`) otherwise. Renders that overlap never see each other's mocks. A request made outside any browser request (build-time render, background work) goes to the real backend.
+Installs server-side mocking **once** for the process. Nothing is switched per request: every backend request the server sends is answered from the browser request that is being rendered — its mock session when it carries one, the server's copy of its tab's panel state when it names a tab ([Tab sessions](#tab-sessions)), the panel cookie (`mocking_gui_sync`) otherwise. Renders that overlap never see each other's mocks. A request made outside any browser request (build-time render, background work) goes to the real backend.
 
 ```typescript
 // instrumentation.ts (Next.js App Router) — runs once when the server starts
@@ -221,7 +222,7 @@ export async function register() {
 }
 ```
 
-- `context` tells the interceptor which browser request a backend request belongs to. `contextFromHeaders` reads the session id (`x-mogu-session` header, then `mogu_session` cookie) and the cookie string from web `Headers` or Node's `req.headers`.
+- `context` tells the interceptor which browser request a backend request belongs to. `contextFromHeaders` reads the session id (`x-mogu-session` header, then `mogu_session` cookie), the tab (`x-mogu-tab` header, then `mogu_tab` cookie) and the cookie string from web `Headers` or Node's `req.headers`.
 - `context` is read only for a backend request that a handler matches by method and url. A static or ISR page that fetches other urls is not affected by the installation.
 - When `context` throws, the request goes to the real backend and the first such failure of the process is logged with `console.warn`, naming the request and the reason.
 - A static or ISR page (`export const revalidate = …`) that fetches a url a handler matches still reads `context` while it is regenerated, and Next.js fails that render when `headers()` is called ("Page changed from static to dynamic at runtime"): the page keeps its old HTML. Make such a page dynamic while you mock it.
@@ -261,7 +262,7 @@ export {
 const mockingConfig = { mocks, experimental: { session: { endpoint: '/mogu' } } };
 ```
 
-With `experimental.session`, a page that carries a session asks the mounted server how its session answers every request a handler matches (`POST <endpoint>/__mogu/decide` with the method and url) and builds that answer in its worker, so the session is the only place its mock state lives: a change applies to the next request, in the browser and on the server, without a reload. The request itself never leaves the page. A page without a session behaves as before and uses the panel state of its tab.
+With `experimental.session`, a page that carries a session asks the mounted server how its session answers every request a handler matches (`POST <endpoint>/__mogu/decide` with the method and url) and builds that answer in its worker, so the session is the only place its mock state lives: a change applies to the next request, in the browser and on the server, without a reload. The request itself never leaves the page. A page without a session uses the panel state of its tab, which the server renders from a [tab session](#tab-sessions).
 
 ```typescript
 import {
@@ -296,6 +297,31 @@ A page waits up to 3 seconds for `whoami`. Without an answer it runs without a s
 Inside a session the panel shows the session id and locks the API, Swagger and Scenario tabs: the page's responses come from the session, so the tab's own handler state is not in use.
 
 Limits: sessions are kept in the memory of one server process; the panel of a page inside a session does not show the session's state yet; keep the route and the interceptor out of production builds, since anyone who can reach the route can change what the app receives.
+
+#### Tab sessions
+
+With the setup above, a page that is not inside a session keeps a copy of its panel state on the mounted server, named by the tab's id, and the server renders each browser request with the state of the tab it comes from. Two windows side by side and a tab in the background get their own state, and the state is not limited by the cookie budget. The tab keeps the original state; the server's copy only follows it, so the page's own requests are still answered in the browser.
+
+| What                     | How                                                                                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The tab sends its state  | `POST <endpoint>/__mogu/tabs/<tab id>` with `{ revision, configs }`, as a beacon, when the page loads, when the tab is shown again and on every change |
+| A reload names the tab   | `mogu_tab=<tab id>.<revision>` cookie, written when the page loads, when the window gets focus, when the tab is shown again and on every change        |
+| Next.js requests name it | The worker adds `x-mogu-tab` to the app's own requests with `RSC: 1` or `Next-Action` (page transitions, `router.refresh()`, server actions)           |
+| Order on the server      | Mock session, then tab, then `mocking_gui_sync`, then the handlers' defaults                                                                           |
+| Copy behind the request  | The render waits up to 300 ms for the revision the request names, then renders with the copy it has and logs a warning once per process                |
+| Unknown tab              | Rendered with the handlers' defaults, not an error: the tab sends its state again when it loads or is shown                                            |
+| Tab session nobody uses  | Dropped after 30 minutes without a write or a read                                                                                                     |
+
+`GET <endpoint>/__mogu/sessions` lists tab sessions with `kind: 'tab'` and their `revision`. A tab session can be read and deleted, not changed with picks or scenarios (`409 tab_session`); create a session with `{ from: '<tab id>' }` to start from a tab's state and change that.
+
+Limits:
+
+- The first render after the server restarts or the tab session expired uses the defaults.
+- The first document request of a new tab, a restored session or a reopened tab carries the id of the tab the user saw last, so that first render uses that tab's state.
+- A reload clicked in an inactive window may reach the server before the window's focus rewrote the cookie.
+- Code that changes the panel state and calls `location.reload()` in the same task can render the previous state in Chromium. A reload the user starts after a change is not affected.
+- A state larger than the beacon quota (64 KiB) is sent with `fetch`, which a reload right after the change can cancel.
+- Only the Next.js request headers above are tagged. With other frameworks, requests in the page are named by the cookie, which follows the tab that last loaded, got focus or changed.
 
 ## Types
 

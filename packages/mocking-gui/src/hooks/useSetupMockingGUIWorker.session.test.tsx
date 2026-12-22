@@ -34,7 +34,10 @@ vi.mock('./useSwaggerHandlerSetup', () => {
 
 const forwardMarker = { kind: 'forward' };
 const createSessionForwardHandlers = vi.fn(() => [forwardMarker]);
-let probeAnswer: Promise<string | null> = Promise.resolve(null);
+type Probe = { id: string | null; mounted: boolean };
+const noSession: Probe = { id: null, mounted: true };
+const inSession: Probe = { id: 'abc123', mounted: true };
+let probeAnswer: Promise<Probe> = Promise.resolve(noSession);
 const probeSession = vi.fn(() => probeAnswer);
 
 vi.mock('../utils/browser/sessionForward', () => ({
@@ -80,12 +83,20 @@ beforeAll(() => {
 beforeEach(() => {
   Object.defineProperty(window, 'sessionStorage', {
     configurable: true,
-    value: createMemoryStorage(),
+    value: createMemoryStorage().storage,
   });
+  document.cookie.split('; ').forEach(pair => {
+    const name = pair.split('=')[0];
+    if (name) document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+  });
+  tabFetch.mockClear();
+  vi.stubGlobal('fetch', tabFetch);
+  tabBeacon.mockClear();
+  Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: tabBeacon });
   resetHandlers.mockClear();
   createSessionForwardHandlers.mockClear();
   probeSession.mockClear();
-  probeAnswer = Promise.resolve(null);
+  probeAnswer = Promise.resolve(noSession);
 });
 
 afterEach(async () => {
@@ -93,7 +104,17 @@ afterEach(async () => {
     root?.unmount();
   });
   root = null;
+  vi.unstubAllGlobals();
 });
+
+const tabFetch = vi.fn(async (_input: RequestInfo | URL) => new Response(null, { status: 200 }));
+const tabBeacon = vi.fn((_url: string, _data?: BodyInit | null) => true);
+const tabSends = () => tabBeacon.mock.calls.filter(([url]) => url.includes('/__mogu/tabs/'));
+const hasCookie = (name: string) =>
+  document.cookie.split('; ').some(pair => pair.startsWith(`${name}=`));
+/** The tab header handler matches every url with a regular expression; mock handlers use paths. */
+const isTabHeaderHandler = (handler: unknown) =>
+  (handler as { info?: { path?: unknown } }).info?.path instanceof RegExp;
 
 describe('useSetupMockingGUIWorker — session mode', () => {
   it('does not ask for a session when the option is not set', async () => {
@@ -106,7 +127,7 @@ describe('useSetupMockingGUIWorker — session mode', () => {
   });
 
   it('installs forwarding handlers when the page runs inside a session', async () => {
-    probeAnswer = Promise.resolve('abc123');
+    probeAnswer = Promise.resolve(inSession);
 
     await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
 
@@ -130,7 +151,7 @@ describe('useSetupMockingGUIWorker — session mode', () => {
   });
 
   it('installs nothing and stays not ready until the session answer is known', async () => {
-    let answer: (id: string | null) => void = () => {};
+    let answer: (probe: Probe) => void = () => {};
     probeAnswer = new Promise(resolve => {
       answer = resolve;
     });
@@ -141,7 +162,7 @@ describe('useSetupMockingGUIWorker — session mode', () => {
     expect(ready.at(-1)).toBe(false);
 
     await act(async () => {
-      answer('abc123');
+      answer(inSession);
     });
 
     expect(resetHandlers.mock.calls.at(-1)).toEqual([forwardMarker]);
@@ -164,7 +185,7 @@ describe('useSetupMockingGUIWorker — session mode', () => {
     const installedBefore = resetHandlers.mock.calls.length;
     expect(installedBefore).toBeGreaterThan(0);
 
-    let answer: (id: string | null) => void = () => {};
+    let answer: (probe: Probe) => void = () => {};
     probeAnswer = new Promise(resolve => {
       answer = resolve;
     });
@@ -178,7 +199,7 @@ describe('useSetupMockingGUIWorker — session mode', () => {
     expect(resetHandlers.mock.calls.length).toBe(installedBefore);
 
     await act(async () => {
-      answer('abc123');
+      answer(inSession);
     });
 
     expect(resetHandlers.mock.calls.at(-1)).toEqual([forwardMarker]);
@@ -186,7 +207,7 @@ describe('useSetupMockingGUIWorker — session mode', () => {
   });
 
   it('keeps on-demand handlers after the forwarding handlers', async () => {
-    probeAnswer = Promise.resolve('abc123');
+    probeAnswer = Promise.resolve(inSession);
     const onDemand = { kind: 'on-demand' } as unknown as NonNullable<
       MockingConfig['onDemandHandlers']
     >[number];
@@ -198,5 +219,48 @@ describe('useSetupMockingGUIWorker — session mode', () => {
     });
 
     expect(resetHandlers.mock.calls.at(-1)).toEqual([forwardMarker, onDemand]);
+  });
+});
+
+describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
+  it('keeps the panel state in a tab session when the page has no agent session', async () => {
+    document.cookie = 'mocking_gui_sync=v2~stale; path=/';
+
+    await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+
+    expect(tabSends()).toHaveLength(1);
+    expect(hasCookie('mogu_tab')).toBe(true);
+    expect(hasCookie('mocking_gui_sync')).toBe(false);
+    expect(isTabHeaderHandler(resetHandlers.mock.calls.at(-1)?.at(-1))).toBe(true);
+  });
+
+  it('does not start a tab session inside an agent session', async () => {
+    probeAnswer = Promise.resolve(inSession);
+
+    await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+
+    expect(tabSends()).toHaveLength(0);
+    expect(hasCookie('mogu_tab')).toBe(false);
+    expect(resetHandlers.mock.calls.at(-1)).toEqual([forwardMarker]);
+  });
+
+  it('stays on the sync cookie when the mock server is not mounted', async () => {
+    probeAnswer = Promise.resolve({ id: null, mounted: false });
+
+    await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+
+    expect(tabSends()).toHaveLength(0);
+    expect(hasCookie('mogu_tab')).toBe(false);
+    expect(resetHandlers.mock.calls.at(-1)?.some(isTabHeaderHandler)).toBe(false);
+    expect(ready.at(-1)).toBe(true);
+  });
+
+  it('leaves a page without an endpoint on the sync cookie', async () => {
+    await mount({ mocks });
+
+    expect(tabFetch).not.toHaveBeenCalled();
+    expect(tabBeacon).not.toHaveBeenCalled();
+    expect(hasCookie('mogu_tab')).toBe(false);
+    expect(resetHandlers.mock.calls.at(-1)?.some(isTabHeaderHandler)).toBe(false);
   });
 });

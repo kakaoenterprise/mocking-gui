@@ -1,7 +1,8 @@
 import { ControlError, errorJson, json, readJsonObject } from './http';
 import { parsePick, requireHandler } from './pick';
-import { addRule, parseConfigs, readLog, waitForRequests } from './session';
+import { addRule, parseConfigs, parseTabConfigs, readLog, waitForRequests } from './session';
 import { CONTROL_PREFIX, SESSION_COOKIE, SESSION_HEADER } from './types';
+import { isUuidV4 } from '../../utils/common/id';
 import { getVariantKey } from '../../utils/common/keys';
 
 import type { HandlerMatcher } from './matcher';
@@ -86,6 +87,8 @@ export const createControlApi = ({
 }: ControlContext): ControlApi => {
   const summaryOf = (session: Session) => ({
     id: session.id,
+    kind: session.kind,
+    ...(session.kind === 'tab' ? { revision: session.revision } : {}),
     label: session.label,
     scenario: session.scenario,
     createdAt: session.createdAt,
@@ -139,6 +142,17 @@ export const createControlApi = ({
     action: string | undefined,
   ): Promise<Response> => {
     const { method } = request;
+
+    // A tab session is a copy the tab keeps up to date: it can be read or dropped,
+    // not steered. Start an agent session `from` it to steer its state.
+    if (session.kind === 'tab' && action !== undefined) {
+      throw new ControlError(
+        409,
+        'tab_session',
+        `"${session.id}" is a tab session; create a session "from" it to change its state.`,
+        { session: session.id },
+      );
+    }
 
     if (action === undefined) {
       if (method === 'GET') return json(detailOf(session));
@@ -267,6 +281,22 @@ export const createControlApi = ({
       if (method === 'GET') return json(sessions.list().map(summaryOf));
       if (method === 'POST') return createSession(request);
       throw methodNotAllowed(method);
+    }
+
+    if (resource === 'tabs' && id !== undefined && action === undefined) {
+      // POST because the tab sends it with `navigator.sendBeacon`, which can only POST.
+      if (method !== 'POST') throw methodNotAllowed(method);
+      if (!isUuidV4(id)) {
+        throw new ControlError(400, 'invalid_tab', 'A tab id is a lowercase UUID v4.');
+      }
+      const body = await readJsonObject(request);
+      rejectUnknownFields(body, ['revision', 'configs']);
+      const { revision } = body;
+      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+        throw new ControlError(400, 'invalid_body', '"revision" must be a non-negative integer.');
+      }
+      const applied = sessions.putTab(id, revision, parseTabConfigs(body.configs));
+      return json({ id, revision, applied });
     }
 
     if (resource === 'sessions' && id !== undefined && rest.length === 0) {

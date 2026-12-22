@@ -193,6 +193,7 @@ Switching back to a tab therefore restores that tab's state in the cookie, and r
 - Reload the tab once more, or change any handler in it: the cookie then holds that tab's state again.
 - Work with server rendering in one tab at a time.
 - If the project does not render on the server, pass `ssrSync: false` and the cookie is not used at all.
+- With `installMockingServer` (experimental), mount a mock server and set `experimental.session.endpoint`: each tab then keeps its own state on the server and is rendered with it, also with two windows side by side and for a tab in the background. See [Tab sessions](./usage/api-guide#tab-sessions).
 
 ---
 

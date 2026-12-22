@@ -161,24 +161,30 @@ describe('probeSession', () => {
   it('returns the id of a known session', async () => {
     const calls = stubFetch(() => Response.json({ id: 'abc', known: true }));
 
-    expect(await probeSession('http://app.test/mogu/')).toBe('abc');
+    expect(await probeSession('http://app.test/mogu/')).toEqual({ id: 'abc', mounted: true });
     expect(calls[0].url).toBe('http://app.test/mogu/__mogu/whoami');
   });
 
-  it('returns null without a session, for a stale one, and when the server is not mounted', async () => {
+  it('has no id without a session or for a stale one, and tells when the server is not mounted', async () => {
+    const noSession = { id: null, mounted: true };
+    const notMounted = { id: null, mounted: false };
     stubFetch(() => Response.json({ id: null, known: false }));
-    expect(await probeSession('http://app.test/mogu')).toBeNull();
+    expect(await probeSession('http://app.test/mogu')).toEqual(noSession);
 
     stubFetch(() => Response.json({ id: 'gone', known: false }));
-    expect(await probeSession('http://app.test/mogu')).toBeNull();
+    expect(await probeSession('http://app.test/mogu')).toEqual(noSession);
 
     stubFetch(() => new Response('<html>not found</html>', { status: 404 }));
-    expect(await probeSession('http://app.test/mogu')).toBeNull();
+    expect(await probeSession('http://app.test/mogu')).toEqual(notMounted);
+
+    // An app route that answers JSON of its own is not the mock server.
+    stubFetch(() => Response.json({ ok: true }));
+    expect(await probeSession('http://app.test/mogu')).toEqual(notMounted);
 
     vi.stubGlobal('fetch', async () => {
       throw new TypeError('fetch failed');
     });
-    expect(await probeSession('http://app.test/mogu')).toBeNull();
+    expect(await probeSession('http://app.test/mogu')).toEqual(notMounted);
   });
 
   it('gives up and runs without a session when whoami does not answer in time', async () => {
@@ -193,7 +199,10 @@ describe('probeSession', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const startedAt = performance.now();
-    expect(await probeSession('http://app.test/mogu', { timeoutMs: 40 })).toBeNull();
+    expect(await probeSession('http://app.test/mogu', { timeoutMs: 40 })).toEqual({
+      id: null,
+      mounted: false,
+    });
 
     expect(performance.now() - startedAt).toBeLessThan(1000);
     expect(warn).toHaveBeenCalledTimes(1);

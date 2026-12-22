@@ -1,5 +1,5 @@
 import type { HandlerConfigOption, ReadonlyHandlerConfig } from '../../types/config';
-import type { Scenario } from '../../types/handler';
+import type { Scenario, StoredHandlerVariants } from '../../types/handler';
 
 /** Request header that carries the session id. Takes priority over the cookie. */
 export const SESSION_HEADER = 'x-mogu-session';
@@ -20,6 +20,28 @@ export const DECIDE_PATH = `${CONTROL_PREFIX}/decide`;
 
 /** `<control>/whoami`: the session the calling page belongs to, by header or cookie. */
 export const WHOAMI_PATH = `${CONTROL_PREFIX}/whoami`;
+
+/**
+ * Request header that carries a tab session (ADR-0018): `<tab id>.<revision>`.
+ * The page's worker adds it to the app's own Next.js requests (RSC, server actions).
+ */
+export const TAB_HEADER = 'x-mogu-tab';
+
+/**
+ * Cookie that carries a tab session when the header is absent, as on a reload.
+ * The page writes it ahead of time: on load, focus, when shown and on every change.
+ */
+export const TAB_COOKIE = 'mogu_tab';
+
+/** `<control>/tabs/<tab id>`: `POST { revision, configs }` keeps the server's copy of a tab's panel state. */
+export const TABS_PATH = `${CONTROL_PREFIX}/tabs`;
+
+/** A tab session as a request names it: the tab id and the revision of its panel state. */
+export interface TabRef {
+  id: string;
+  /** Counts the tab's panel state changes; the server waits until its copy has this one. */
+  revision: number;
+}
 
 /** What `respond` gets besides the request. */
 export interface RespondInfo {
@@ -73,6 +95,17 @@ export interface MockServer {
    * decision is recorded in the session log.
    */
   decide(target: DecideTarget, sessionId: string): MockDecision;
+  /**
+   * The server's copy of a tab's panel state (ADR-0018). Waits until the copy has
+   * the revision `ref` names, at most `waitMs` (300 ms by default): a page that
+   * reloads right after a change can be ahead of its own request. `null` when the
+   * server has no copy of the tab, after a restart or once it expired; the
+   * request is then answered from the handlers' defaults.
+   */
+  readTab(
+    ref: TabRef,
+    options?: { waitMs?: number },
+  ): Promise<Record<string, StoredHandlerVariants> | null>;
   /** Ends every pending `wait` call with `ok: false`. */
   close(): Promise<void>;
 }

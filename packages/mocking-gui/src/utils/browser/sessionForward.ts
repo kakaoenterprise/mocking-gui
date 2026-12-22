@@ -20,17 +20,28 @@ export const PROBE_TIMEOUT_MS = 3000;
 const isTimeout = (error: unknown): boolean =>
   error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
 
+/** What `whoami` told a page. */
+export interface SessionProbe {
+  /** The session this page belongs to, or `null`. */
+  id: string | null;
+  /**
+   * Whether the app's mock server answered at all. Only then does the server
+   * keep tab sessions (ADR-0018); otherwise the page stays on the sync cookie.
+   */
+  mounted: boolean;
+}
+
 /**
  * Asks the app's mock server which session this page belongs to. The request
  * carries the page's cookies and any header the automation tool adds, so the
- * page itself does not have to know the id. Resolves to `null` when the page has
- * no session, the session is unknown, the mock server is not mounted, or it does
- * not answer within `timeoutMs`.
+ * page itself does not have to know the id. `id` is `null` when the page has no
+ * session or the session is unknown; `mounted` is `false` as well when the mock
+ * server is not mounted or does not answer within `timeoutMs`.
  */
 export const probeSession = async (
   endpoint: string,
   { timeoutMs = PROBE_TIMEOUT_MS }: { timeoutMs?: number } = {},
-): Promise<string | null> => {
+): Promise<SessionProbe> => {
   const url = `${trimEndpoint(endpoint)}${WHOAMI_PATH}`;
   try {
     const response = await fetch(url, {
@@ -38,16 +49,17 @@ export const probeSession = async (
       cache: 'no-store',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return { id: null, mounted: false };
     const body = (await response.json()) as { id?: unknown; known?: unknown };
-    return typeof body.id === 'string' && body.known === true ? body.id : null;
+    if (typeof body.known !== 'boolean') return { id: null, mounted: false };
+    return { id: typeof body.id === 'string' && body.known ? body.id : null, mounted: true };
   } catch (error) {
     if (isTimeout(error)) {
       console.warn(
         `[MockingGUI] ${url} did not answer within ${timeoutMs} ms, so this page runs without a mock session.`,
       );
     }
-    return null;
+    return { id: null, mounted: false };
   }
 };
 

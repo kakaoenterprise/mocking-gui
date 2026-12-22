@@ -7,6 +7,8 @@
 export const SESSION_STORAGE_KEY = {
   MOCKING_GUI_HANDLERS: 'MOCKING_GUI_HANDLERS',
   MOCKING_GUI_SESSION_ID: 'MOCKING_GUI_SESSION_ID',
+  /** Revision of the panel state the tab last sent to its app server (ADR-0018). */
+  MOCKING_GUI_TAB_REVISION: 'MOCKING_GUI_TAB_REVISION',
 } as const;
 
 /**

@@ -17,7 +17,7 @@ import { answerFromDecision, indexByKey } from '../standalone/decision';
 import type { MockingContextResolver, MockingRequestContext } from './context';
 import type { MockServer } from '../standalone/types';
 import type { HandlerConfigOption, MockingServerConfig } from '@mocking-gui-types/config';
-import type { HandlerState } from '@mocking-gui-types/handler';
+import type { HandlerState, StoredHandlerVariants } from '@mocking-gui-types/handler';
 import type { RequestHandler } from 'msw';
 import type { SetupServer } from 'msw/node';
 
@@ -33,9 +33,11 @@ export interface InstallMockingServerOptions extends Omit<MockingServerConfig, '
   /**
    * In-app mock server (`createMockServer`). A browser request that carries one
    * of its session ids is answered from that session instead of the panel cookie:
-   * the session decides, and the answer is built here from `mocks`.
+   * the session decides, and the answer is built here from `mocks`. A request
+   * that names a tab (ADR-0018) is answered from the server's copy of that tab's
+   * panel state, the way the tab's own worker answers it.
    */
-  sessions?: Pick<MockServer, 'decide'>;
+  sessions?: Pick<MockServer, 'decide' | 'readTab'>;
   /**
    * `setupServer` from `msw/node`. By default it is loaded from the dependencies
    * of the working directory; pass it when `msw` is installed somewhere else.
@@ -151,6 +153,22 @@ const createInstallation = (
   let byKey = indexByKey(handlers);
   let canAnswer = createTargetFilter(handlers);
   const cache = new Map<string, RequestHandler[]>();
+  // Keyed by the copy itself: a tab's `POST` replaces the object, which retires the entry.
+  let tabCache = new WeakMap<Record<string, StoredHandlerVariants>, RequestHandler[]>();
+  let defaults: RequestHandler[] | null = null;
+
+  /** The handlers a tab's worker would run with its panel state, or the defaults without one. */
+  const handlersForTab = (configs: Record<string, StoredHandlerVariants> | null) => {
+    if (!configs) {
+      defaults ??= convertToMswHandler(handlers, {}) as RequestHandler[];
+      return defaults;
+    }
+    const cached = tabCache.get(configs);
+    if (cached) return cached;
+    const converted = convertToMswHandler(handlers, configs) as RequestHandler[];
+    tabCache.set(configs, converted);
+    return converted;
+  };
 
   const handlersFor = (cookie: string | null | undefined): RequestHandler[] => {
     const key = syncKeyOf(cookie);
@@ -214,6 +232,14 @@ const createInstallation = (
         return answered ?? passthrough();
       }
 
+      if (context.tab && options.sessions) {
+        // Built the way the tab's worker builds it, from the same panel state, so
+        // the server render and the tab's own requests get the same answers.
+        const configs = await options.sessions.readTab(context.tab);
+        const response = await getResponse(handlersForTab(configs), request);
+        return response ?? passthrough();
+      }
+
       const response = await getResponse(handlersFor(context.cookie), request);
       return response ?? passthrough();
     }),
@@ -227,6 +253,8 @@ const createInstallation = (
       byKey = indexByKey(handlers);
       canAnswer = createTargetFilter(handlers);
       cache.clear();
+      tabCache = new WeakMap();
+      defaults = null;
     },
     close() {
       server.close();
@@ -239,7 +267,8 @@ const createInstallation = (
  * Installs server-side mocking once for the process. Unlike `setupMockingServer`,
  * nothing is switched per request: the handler set stays installed and each
  * backend request is answered from the browser request that caused it — its
- * session when it has one, the panel cookie otherwise. A request made outside
+ * session when it has one, the server's copy of its tab's panel state when it
+ * names a tab (ADR-0018), the panel cookie otherwise. A request made outside
  * any browser request goes to the real backend.
  *
  * @experimental

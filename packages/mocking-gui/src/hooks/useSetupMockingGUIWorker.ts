@@ -4,6 +4,7 @@ import { useHandlerStore } from '@store/useHandlerStore';
 import { setSsrSyncEnabled, syncStateToCookie } from '@utils/browser/cookie';
 import { ensureSessionIdentity } from '@utils/browser/session';
 import { createSessionForwardHandlers, probeSession } from '@utils/browser/sessionForward';
+import { createTabHeaderHandler, startTabSession } from '@utils/browser/tabSession';
 import MockingGUIWorkerManager from '@utils/browser/workerManager';
 import { convertToMswHandler } from '@utils/handler/convertToMsw';
 import { decodeScenario } from '@utils/scenario';
@@ -12,6 +13,7 @@ import { mergeHandlersWithSwagger } from '@utils/swagger/merge';
 import useSwaggerHandlerSetup from './useSwaggerHandlerSetup';
 
 import type { HandlerConfigOption, MockingConfig } from '@mocking-gui-types/config';
+import type { SessionProbe } from '@utils/browser/sessionForward';
 import type { SetupWorker as Worker } from 'msw/browser';
 
 const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
@@ -25,14 +27,12 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     experimental,
   } = config;
   const sessionEndpoint = experimental?.session?.endpoint;
-  // Set synchronously so the store subscription sees it before any update.
-  setSsrSyncEnabled(ssrSync);
   const [isWorkerReady, setIsWorkerReady] = useState(false);
   const [isHandlersReady, setIsHandlersReady] = useState(false);
   const handlersReadyRef = useRef(false);
   const [isMockingReady, setIsMockingReady] = useState(false);
   // The answer of the app's mock server, kept with the endpoint it came from.
-  const [probe, setProbe] = useState<{ endpoint: string; id: string | null } | null>(null);
+  const [probe, setProbe] = useState<({ endpoint: string } & SessionProbe) | null>(null);
   // `undefined` until the current endpoint has answered; `null` when this page has no session.
   // Derived during render, so an endpoint set after mount is "not asked yet" in the
   // very render it appears, before any effect could install the tab's handlers.
@@ -43,6 +43,19 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
       : undefined;
   const [worker, setWorker] = useState<Worker | null>(null);
   const [error, setError] = useState<Error | null>(null);
+  // Outside an agent session, a page whose mock server answered keeps its panel
+  // state in a tab session on the app server (ADR-0018).
+  const tabSessionEndpoint =
+    sessionEndpoint &&
+    mockSessionId === null &&
+    probe?.endpoint === sessionEndpoint &&
+    probe.mounted
+      ? sessionEndpoint
+      : null;
+  // Set synchronously so the store subscription sees it before any update. With
+  // a tab session the server reads the tab's state from its copy, so the shared
+  // sync cookie is removed rather than written.
+  setSsrSyncEnabled(ssrSync && !tabSessionEndpoint);
 
   const memoizedMocks = useMemo(() => {
     return (mocks as HandlerConfigOption[]).map(mock => {
@@ -161,13 +174,25 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     let cancelled = false;
     // Asked once per endpoint: a session is attached before the page loads (a cookie
     // or a header set by the automation tool), so it does not change afterwards.
-    probeSession(sessionEndpoint).then(id => {
-      if (!cancelled) setProbe({ endpoint: sessionEndpoint, id });
+    probeSession(sessionEndpoint).then(answer => {
+      if (!cancelled) setProbe({ endpoint: sessionEndpoint, ...answer });
     });
     return () => {
       cancelled = true;
     };
   }, [sessionEndpoint]);
+
+  useEffect(() => {
+    if (!tabSessionEndpoint || !isHandlersReady) return;
+    return startTabSession({
+      endpoint: tabSessionEndpoint,
+      readConfigs: () => useHandlerStore.getState().handlerConfigs,
+      subscribe: onChange =>
+        useHandlerStore.subscribe((state, previous) => {
+          if (state.handlerConfigs !== previous.handlerConfigs) onChange();
+        }),
+    });
+  }, [tabSessionEndpoint, isHandlersReady]);
 
   useEffect(() => {
     // Children render only after the handlers are in place, so the answer of the
@@ -179,8 +204,13 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
           mockSessionId !== null && sessionEndpoint
             ? createSessionForwardHandlers(storeHandlers, sessionEndpoint)
             : convertToMswHandler(storeHandlers, handlerConfigs);
-        // Merge mocking-gui handlers with on-demand (e.g. GraphQL) handlers
-        worker.resetHandlers(...convertedMswHandlers, ...onDemandHandlers);
+        // Merge mocking-gui handlers with on-demand (e.g. GraphQL) handlers. The tab
+        // header goes last: it only tags the app's own requests no mock answered.
+        worker.resetHandlers(
+          ...convertedMswHandlers,
+          ...onDemandHandlers,
+          ...(tabSessionEndpoint ? [createTabHeaderHandler()] : []),
+        );
         setIsMockingReady(true);
       } catch (error) {
         console.error('[MockingGUI] Failed to reset handlers:', error);
@@ -196,6 +226,7 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     onDemandHandlers,
     mockSessionId,
     sessionEndpoint,
+    tabSessionEndpoint,
   ]);
 
   return {

@@ -1,5 +1,8 @@
 import { getCookie } from '../../utils/common/syncFormat';
-import { SESSION_COOKIE, SESSION_HEADER } from '../standalone/types';
+import { parseTabRef } from '../standalone/tabRef';
+import { SESSION_COOKIE, SESSION_HEADER, TAB_COOKIE, TAB_HEADER } from '../standalone/types';
+
+import type { TabRef } from '../standalone/types';
 
 import type { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -12,6 +15,11 @@ export interface MockingRequestContext {
   cookie?: string | null;
   /** Mock session the browser request belongs to. Takes priority over the cookie state. */
   sessionId?: string | null;
+  /**
+   * Tab whose panel state the browser request is rendered with (ADR-0018). Used
+   * when there is no `sessionId`; takes priority over `mocking_gui_sync`.
+   */
+  tab?: TabRef | null;
 }
 
 export type MockingContextResolver = () =>
@@ -31,14 +39,18 @@ const readHeader = (headers: HeaderSource, name: string): string | null => {
 
 /**
  * Builds the context from the headers of a browser request: the session id from
- * the `x-mogu-session` header, then the `mogu_session` cookie. Accepts web
- * `Headers` and Node's `req.headers`.
+ * the `x-mogu-session` header, then the `mogu_session` cookie, and the tab from
+ * the `x-mogu-tab` header, then the `mogu_tab` cookie. Accepts web `Headers` and
+ * Node's `req.headers`.
  */
 export const contextFromHeaders = (headers: HeaderSource): MockingRequestContext => {
   const cookie = readHeader(headers, 'cookie');
   const sessionId =
     readHeader(headers, SESSION_HEADER) || (cookie ? getCookie(cookie, SESSION_COOKIE) : null);
-  return { cookie, sessionId: sessionId || null };
+  const tab =
+    parseTabRef(readHeader(headers, TAB_HEADER)) ??
+    parseTabRef(cookie ? getCookie(cookie, TAB_COOKIE) : null);
+  return { cookie, sessionId: sessionId || null, tab };
 };
 
 const getGlobal = () =>

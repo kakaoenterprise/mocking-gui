@@ -2,7 +2,7 @@ import { ControlError, isRecord } from './http';
 import { HandlerType } from '../../types/handler';
 
 import type { HandlerMatcher } from './matcher';
-import type { DecidedAnswer, LogEntry } from './types';
+import type { DecidedAnswer, LogEntry, TabRef } from './types';
 import type { Scenario, StoredHandlerVariants } from '../../types/handler';
 
 /** What a pick answers with. Same shape as the answer of a decision. */
@@ -47,6 +47,15 @@ export interface WaitResult {
  */
 export interface Session {
   id: string;
+  /**
+   * `agent`: created through the control API; the store holds its state (ADR-0017).
+   * `tab`: a copy of one browser tab's panel state, kept for server rendering (ADR-0018).
+   */
+  kind: 'agent' | 'tab';
+  /** Revision of a tab session's copy; `0` for an agent session. */
+  revision: number;
+  /** `Date.now()` of the last write or read of a tab session. */
+  touchedAt: number;
   label: string | null;
   /** Scenario the base configs came from, if any. */
   scenario: string | null;
@@ -78,6 +87,17 @@ export interface LogFilter {
 }
 
 export interface SessionStore {
+  /**
+   * Keeps the copy of a tab's panel state. Creates the tab session or replaces its
+   * configs; a revision older than the copy is ignored, so a late request never
+   * undoes a newer one. Returns whether the copy changed hands to this revision.
+   */
+  putTab(id: string, revision: number, configs: Record<string, StoredHandlerVariants>): boolean;
+  /**
+   * The tab session a request names, once its copy has reached the request's
+   * revision or `waitMs` has passed. `null` when the server has no copy of the tab.
+   */
+  readTab(ref: TabRef, waitMs: number): Promise<{ session: Session | null; behind: boolean }>;
   create(input: CreateSessionInput, id?: string): Session;
   get(id: string): Session | null;
   /** Like `get`, but raises a 404 `unknown_session`. */
@@ -87,6 +107,12 @@ export interface SessionStore {
   /** Replaces the base configs with a scenario and drops every rule. */
   applyScenario(session: Session, scenarioId: string): void;
 }
+
+/**
+ * A tab session nobody wrote or read for this long is dropped: the server cannot
+ * tell when a tab closes. The tab sends its state again when it loads or is shown.
+ */
+export const TAB_SESSION_TTL_MS = 30 * 60 * 1000;
 
 /** Oldest log entries are dropped past this size; `seq` keeps counting. */
 const LOG_LIMIT = 5000;
@@ -129,6 +155,24 @@ const parseStoredConfig = (key: string, value: unknown): StoredHandlerVariants =
     ...(variant !== undefined ? { variant } : {}),
     ...(delay !== undefined ? { delay } : {}),
   };
+};
+
+/**
+ * Validates the `configs` of a tab session. Unlike `parseConfigs`, a key the
+ * server does not know is kept: the tab's panel may hold Swagger handlers or
+ * handlers an older build had, and the server's copy only has to match the tab.
+ */
+export const parseTabConfigs = (value: unknown): Record<string, StoredHandlerVariants> => {
+  if (!isRecord(value)) {
+    throw new ControlError(
+      400,
+      'invalid_body',
+      '"configs" must be an object keyed by handler key.',
+    );
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, config]) => [key, parseStoredConfig(key, config)]),
+  );
 };
 
 /** Validates a `configs` body: every key must be a known handler key. */
@@ -258,8 +302,26 @@ const newSessionId = (taken: (id: string) => boolean): string => {
   }
 };
 
-export const createSessionStore = (scenarios: ReadonlyMap<string, Scenario>): SessionStore => {
+export const createSessionStore = (
+  scenarios: ReadonlyMap<string, Scenario>,
+  { now = Date.now }: { now?: () => number } = {},
+): SessionStore => {
   const sessions = new Map<string, Session>();
+  /** Server renders waiting for a tab's copy to reach a revision, by tab id. */
+  const revisionWaiters = new Map<string, Set<{ revision: number; done(): void }>>();
+
+  const dropExpiredTabs = () => {
+    const oldest = now() - TAB_SESSION_TTL_MS;
+    sessions.forEach((session, id) => {
+      if (session.kind === 'tab' && session.touchedAt < oldest) sessions.delete(id);
+    });
+  };
+
+  const releaseRevisionWaiters = (id: string, revision: number) => {
+    revisionWaiters.get(id)?.forEach(waiter => {
+      if (waiter.revision <= revision) waiter.done();
+    });
+  };
 
   const requireSession = (id: string): Session => {
     const session = sessions.get(id);
@@ -310,6 +372,9 @@ export const createSessionStore = (scenarios: ReadonlyMap<string, Scenario>): Se
 
       const session: Session = {
         id: id ?? newSessionId(candidate => sessions.has(candidate)),
+        kind: 'agent',
+        revision: 0,
+        touchedAt: now(),
         label: input.label ?? null,
         scenario,
         createdAt: new Date().toISOString(),
@@ -340,7 +405,77 @@ export const createSessionStore = (scenarios: ReadonlyMap<string, Scenario>): Se
     },
 
     list() {
+      dropExpiredTabs();
       return Array.from(sessions.values());
+    },
+
+    putTab(id, revision, configs) {
+      dropExpiredTabs();
+      const existing = sessions.get(id);
+      if (existing && existing.kind !== 'tab') {
+        throw new ControlError(409, 'session_conflict', `"${id}" is not a tab session.`, {
+          session: id,
+        });
+      }
+      if (existing) {
+        existing.touchedAt = now();
+        if (revision < existing.revision) return false;
+        existing.revision = revision;
+        existing.configs = cloneConfigs(configs);
+      } else {
+        sessions.set(id, {
+          id,
+          kind: 'tab',
+          revision,
+          touchedAt: now(),
+          label: null,
+          scenario: null,
+          createdAt: new Date(now()).toISOString(),
+          configs: cloneConfigs(configs),
+          rules: [],
+          ruleCount: 0,
+          requests: 0,
+          lastScreen: null,
+          records: [],
+          lastSeq: 0,
+          waiters: new Set(),
+        });
+      }
+      releaseRevisionWaiters(id, revision);
+      return true;
+    },
+
+    async readTab({ id, revision }, waitMs) {
+      dropExpiredTabs();
+      const current = () => {
+        const session = sessions.get(id);
+        return session?.kind === 'tab' ? session : null;
+      };
+      const ready = () => (current()?.revision ?? -1) >= revision;
+
+      if (!ready()) {
+        await new Promise<void>(resolve => {
+          const waiter = {
+            revision,
+            done() {
+              clearTimeout(timer);
+              const set = revisionWaiters.get(id);
+              set?.delete(waiter);
+              if (set?.size === 0) revisionWaiters.delete(id);
+              resolve();
+            },
+          };
+          const timer = setTimeout(() => waiter.done(), waitMs);
+          const set = revisionWaiters.get(id) ?? new Set();
+          set.add(waiter);
+          revisionWaiters.set(id, set);
+        });
+      }
+
+      const session = current();
+      if (session) session.touchedAt = now();
+      // Still behind after the wait: the tab's request never came.
+      return { session, behind: !ready() };
     },
 
     applyScenario(session, scenarioId) {

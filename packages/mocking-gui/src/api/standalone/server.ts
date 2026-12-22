@@ -5,8 +5,15 @@ import { labelOfAnswer, planAnswer, statusOfAnswer } from './respond';
 import { appendLog, createSessionStore, releaseWaiters, ruleFor, spendRule } from './session';
 import { CONTROL_PREFIX, DECIDE_PATH, SESSION_COOKIE, SESSION_HEADER, WHOAMI_PATH } from './types';
 
-import type { DecideTarget, MockDecision, MockServer, MockServerOptions } from './types';
+import type { DecideTarget, MockDecision, MockServer, MockServerOptions, TabRef } from './types';
 import type { Scenario } from '../../types/handler';
+
+/**
+ * How long a server render waits for a tab's copy to reach the revision its
+ * request names. Prototype runs saw at most 2.4 ms (ADR-0018); the bound is only
+ * used up when the tab's request never comes.
+ */
+export const TAB_REVISION_WAIT_MS = 300;
 
 const isControlPath = (pathname: string): boolean =>
   pathname === CONTROL_PREFIX || pathname.startsWith(`${CONTROL_PREFIX}/`);
@@ -144,9 +151,27 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     }
   };
 
+  let warnedBehind = false;
+
+  const readTab = async (ref: TabRef, { waitMs = TAB_REVISION_WAIT_MS } = {}) => {
+    const { session, behind } = await sessions.readTab(ref, waitMs);
+    if (behind && !warnedBehind) {
+      warnedBehind = true;
+      console.warn(
+        `[MockingGUI Server] Tab ${ref.id} did not send its panel state (revision ${ref.revision}) ` +
+          `within ${waitMs} ms, so the page was rendered from ` +
+          `${session ? `revision ${session.revision}` : "the handlers' defaults"}. Shown once per process.`,
+      );
+    }
+    if (!session) return null;
+    session.requests += 1;
+    return session.configs;
+  };
+
   return {
     handle,
     decide,
+    readTab,
 
     async close() {
       sessions.list().forEach(releaseWaiters);
