@@ -85,12 +85,12 @@ Three measured problems remained after ADR-0014 (per-tab handler state) and ADR-
 
 ## Open Questions
 
-1. **Tab ID as session ID** (owner decision: yes; supersedes the "identification only" part of ADR-0015). Not implemented here: a person's tab creating its own session, the cookie carrying the ID instead of the state on tab return, accepting externally assigned IDs, copying the session when a tab is duplicated.
-2. **Panel and session**: showing a session's state in the panel, and writing panel changes to the session. Needs a control call that changes one handler without dropping the rules.
+1. **Tab ID as session ID** (owner decision: yes; supersedes the "identification only" part of ADR-0015). Not implemented here: a person's tab creating its own session, the cookie carrying the ID instead of the state on tab return, accepting externally assigned IDs, copying the session when a tab is duplicated. Design: ADR-0018 (proposed).
+2. **Panel and session**: showing a session's state in the panel, and writing panel changes to the session. Needs a control call that changes one handler without dropping the rules. Writing panel changes to a tab's own session: ADR-0018 (proposed).
 3. **Session ID format**: tabs generate UUID v4, the server 12 hex characters.
 4. **Saved scenarios created in the panel**: same retention as imported ones (tab lifetime) or not.
 5. **Other frameworks and tools**: Next.js Pages Router, Vite dev-server plugin, drivers that cannot set a cookie before the first request.
-6. **Session cleanup**: no expiry yet. A browser keeps the cookie of a deleted session and gets `unknown_session` until it is cleared.
+6. **Session cleanup**: no expiry yet. A browser keeps the cookie of a deleted session and gets `unknown_session` until it is cleared. Tab sessions expire after a period without use: ADR-0018 (proposed).
 7. **Handler edits during development**: the interceptor and the mock server hold the handler list they were installed with.
 8. **Production guard**: nothing in the library refuses to install or mount in a production build.
 9. **Static renders of mocked urls**: telling a static or ISR render from a request render needs a framework signal. Next.js keeps it in an internal store (`work-unit-async-storage`); no public API for it was found. Until then a page that fetches a mocked url has to be dynamic while it is mocked.
