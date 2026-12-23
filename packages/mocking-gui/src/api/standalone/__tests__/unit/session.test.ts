@@ -387,7 +387,7 @@ describe('session — url matching', () => {
     expect(response.status).toBe(503);
   });
 
-  it('builds the answer with the first handler when two share a method and url', async () => {
+  it('builds the answer with the later handler when two share a method and url, as the panel does', async () => {
     const first: HandlerConfigOption = {
       name: 'Users list',
       url: `${BASE}/users`,
@@ -404,13 +404,13 @@ describe('session — url matching', () => {
     const session = await openSession(server, {});
     await call(server, `/__mogu/sessions/${session}/picks`, {
       method: 'POST',
-      body: { handler: 'Users list', variant: 'Ok' },
+      body: { handler: 'Users empty', variant: 'Empty' },
     });
 
     const response = await answer(server, session, `${BASE}/users`, {
       handlers: [first, second],
     });
-    expect(await response.json()).toEqual({ items: [1] });
+    expect(await response.json()).toEqual({ items: [] });
   });
 
   it('matches every method for an "all" handler and only its own method otherwise', async () => {

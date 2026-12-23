@@ -69,6 +69,12 @@ export interface Session {
   requests: number;
   lastScreen: string | null;
   records: LogRecord[];
+  /**
+   * `seq` of the newest requests of each handler, by handler key. Kept apart
+   * from `records` so a `wait` still counts a handler's requests after other
+   * traffic pushed them out of the log.
+   */
+  seqs: Map<string, number[]>;
   lastSeq: number;
   waiters: Set<Waiter>;
 }
@@ -115,7 +121,11 @@ export interface SessionStore {
 export const TAB_SESSION_TTL_MS = 30 * 60 * 1000;
 
 /** Oldest log entries are dropped past this size; `seq` keeps counting. */
-const LOG_LIMIT = 5000;
+/** Entries the log keeps, and requests of one handler a `wait` can count. */
+export const LOG_LIMIT = 5000;
+
+/** The longest delay a timer holds (`setTimeout` takes a 32-bit number of ms). */
+export const MAX_DELAY_MS = 2 ** 31 - 1;
 
 const HANDLER_TYPES: readonly unknown[] = Object.values(HandlerType);
 
@@ -129,7 +139,7 @@ const isHandlerType = (value: unknown): value is HandlerType => HANDLER_TYPES.in
 const isUsableDelay = (delay: unknown): delay is NonNullable<StoredHandlerVariants['delay']> =>
   delay === 'real' ||
   delay === 'infinite' ||
-  (typeof delay === 'number' && Number.isFinite(delay) && delay >= 0);
+  (typeof delay === 'number' && Number.isFinite(delay) && delay >= 0 && delay <= MAX_DELAY_MS);
 
 const parseStoredConfig = (
   key: string,
@@ -151,7 +161,7 @@ const parseStoredConfig = (
     throw invalid('"variant" must be a string.');
   }
   if (delay !== undefined && !isUsableDelay(delay)) {
-    throw invalid('"delay" must be a non-negative number, "real" or "infinite".');
+    throw invalid(`"delay" must be a number from 0 to ${MAX_DELAY_MS}, "real" or "infinite".`);
   }
 
   return {
@@ -239,7 +249,7 @@ export const spendRule = (rule: Rule): void => {
 };
 
 const countLog = (session: Session, key: string, since: number): number =>
-  session.records.filter(record => record.key === key && record.entry.seq > since).length;
+  (session.seqs.get(key) ?? []).filter(seq => seq > since).length;
 
 /** Appends one answered request and releases the waiters it satisfies. */
 export const appendLog = (
@@ -253,6 +263,11 @@ export const appendLog = (
   if (session.records.length > LOG_LIMIT) session.records.shift();
 
   if (key !== null) {
+    const seqs = session.seqs.get(key) ?? [];
+    seqs.push(logged.seq);
+    if (seqs.length > LOG_LIMIT) seqs.shift();
+    session.seqs.set(key, seqs);
+
     session.waiters.forEach(waiter => {
       if (waiter.key === key && countLog(session, key, waiter.since) >= waiter.count) {
         waiter.finish(true);
@@ -345,8 +360,18 @@ export const createSessionStore = (
     });
   };
 
-  const requireSession = (id: string): Session => {
+  /** The session with that id, unless it is a tab session past its expiry. */
+  const liveSession = (id: string): Session | undefined => {
     const session = sessions.get(id);
+    if (session?.kind === 'tab' && session.touchedAt < now() - TAB_SESSION_TTL_MS) {
+      sessions.delete(id);
+      return undefined;
+    }
+    return session;
+  };
+
+  const requireSession = (id: string): Session => {
+    const session = liveSession(id);
     if (!session) {
       throw new ControlError(404, 'unknown_session', `No session has the id "${id}".`, {
         session: id,
@@ -406,6 +431,7 @@ export const createSessionStore = (
         requests: 0,
         lastScreen,
         records: [],
+        seqs: new Map(),
         lastSeq: 0,
         waiters: new Set(),
       };
@@ -414,7 +440,7 @@ export const createSessionStore = (
     },
 
     get(id) {
-      return sessions.get(id) ?? null;
+      return liveSession(id) ?? null;
     },
 
     require: requireSession,
@@ -460,6 +486,7 @@ export const createSessionStore = (
           requests: 0,
           lastScreen: null,
           records: [],
+          seqs: new Map(),
           lastSeq: 0,
           waiters: new Set(),
         });

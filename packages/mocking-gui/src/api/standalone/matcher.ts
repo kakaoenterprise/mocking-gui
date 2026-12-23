@@ -2,6 +2,7 @@ import { matchRequestUrl } from 'msw';
 
 import { getHandlerKey } from '../../utils/common/keys';
 import { toMswPath } from '../../utils/handler/pathParams';
+import { mergeHandlersWithSwagger } from '../../utils/swagger/merge';
 
 import type { EngineHandler, StandaloneHandler } from './types';
 
@@ -28,12 +29,12 @@ export interface HandlerMatch {
 export interface HandlerMatcher {
   entries: readonly HandlerEntry[];
   /**
-   * First handler (in `mocks` order) whose method and url match the request, by
+   * First handler (in `mocks` order, duplicates removed) whose method and url match the request, by
    * the same rule MSW applies when the answer is built: the whole url, host
    * included. A path-only handler url is matched on the request's own origin.
    */
   match(method: string, url: string): HandlerMatch | null;
-  /** Looks an entry up by its exact key. With duplicate keys the first handler wins, as in `match`. */
+  /** Looks an entry up by its exact key. */
   byKey(key: string): HandlerEntry | null;
   /** Looks an entry up by key, then name, then description (exact match). */
   byRef(ref: string): HandlerEntry | null;
@@ -88,8 +89,29 @@ const topNames = (scored: { entry: HandlerEntry; score: number }[], minimum: num
     .slice(0, NEAREST_LIMIT)
     .map(item => item.entry.handler.name);
 
+/**
+ * Handlers answer http(s) requests only. A `data:`, `blob:` or `file:` url has
+ * the origin `"null"`, which a path-only handler url cannot be resolved against.
+ */
+export const isHttpUrl = (url: URL): boolean =>
+  url.protocol === 'http:' || url.protocol === 'https:';
+
+/**
+ * `mocks` the way the engine registers them (ADR-0011): of two handlers with
+ * the same method and url, another name for a path parameter included, the
+ * later one stands in the earlier one's place. The panel, the worker and the
+ * server render all answer with that list, so a session has to pick from it too.
+ */
+export const uniqueHandlers = <T extends Pick<StandaloneHandler, 'method' | 'url'>>(
+  mocks: readonly T[],
+): T[] =>
+  mergeHandlersWithSwagger(
+    [...mocks] as unknown as Parameters<typeof mergeHandlersWithSwagger>[0],
+    [],
+  ) as unknown as T[];
+
 export const createHandlerMatcher = (mocks: readonly StandaloneHandler[]): HandlerMatcher => {
-  const entries: HandlerEntry[] = mocks.map((config, index) => {
+  const entries: HandlerEntry[] = uniqueHandlers(mocks).map((config, index) => {
     // Handler configs are only read, so the readonly input is safe in the engine's shape.
     const handler = config as EngineHandler;
     return {
@@ -108,8 +130,14 @@ export const createHandlerMatcher = (mocks: readonly StandaloneHandler[]): Handl
   const cache = new Map<string, number>();
 
   const matchEntry = (entry: HandlerEntry, url: URL): HandlerMatch | null => {
-    const result = matchRequestUrl(url, entry.pattern, url.origin);
-    return result.matches ? { entry, params: toParams(result.params) } : null;
+    try {
+      const result = matchRequestUrl(url, entry.pattern, url.origin);
+      return result.matches ? { entry, params: toParams(result.params) } : null;
+    } catch {
+      // A path parameter with a malformed escape (`%E0%A4%A`) cannot be decoded.
+      // No handler answers such a url; the request is the backend's to refuse.
+      return null;
+    }
   };
 
   return {
@@ -117,6 +145,7 @@ export const createHandlerMatcher = (mocks: readonly StandaloneHandler[]): Handl
 
     match(method, rawUrl) {
       const url = new URL(rawUrl);
+      if (!isHttpUrl(url)) return null;
       const requestMethod = method.toLowerCase();
       const cacheKey = `${requestMethod} ${url.origin}${url.pathname}`;
 

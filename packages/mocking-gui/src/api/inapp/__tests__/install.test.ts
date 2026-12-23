@@ -102,6 +102,24 @@ describe('installMockingServer — panel cookie state', () => {
     expect(result).toEqual({ status: 400, body: { source: 'mock', variant: 'Error' } });
   });
 
+  it('leaves a request that is not http alone when a path-only handler is installed', async () => {
+    installed = await installMockingServer({ mocks: [pathOnlyHandler()] });
+
+    const data = await fetch('data:text/plain,hi');
+    const blob = await fetch(URL.createObjectURL(new Blob(['there'])));
+
+    expect(await data.text()).toBe('hi');
+    expect(await blob.text()).toBe('there');
+  });
+
+  it('lets a url with a malformed escape reach the backend instead of failing the fetch', async () => {
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    const response = await fetch(`${BACKEND}/user/%E0%A4%A`);
+
+    expect(await response.json()).toEqual({ source: 'real' });
+  });
+
   it('answers from the cookie of the browser request being rendered', async () => {
     installed = await installMockingServer({ mocks: [userHandler] });
 
@@ -216,6 +234,55 @@ describe('installMockingServer — panel cookie state', () => {
 
     const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
     expect(result.body).toEqual({ source: 'real' });
+  });
+});
+
+describe('installMockingServer — a dev server that puts the original fetch back', () => {
+  // Next.js does on every server-side hot reload (`resetFetch` in its router
+  // server): it assigns the `fetch` it saw when it started.
+  it('keeps answering after the original fetch is assigned again', async () => {
+    const original = globalThis.fetch;
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    globalThis.fetch = original;
+
+    const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+    expect(result).toEqual({ status: 400, body: { source: 'mock', variant: 'Error' } });
+  });
+
+  it('keeps a wrapper another library puts around fetch afterwards', async () => {
+    const original = globalThis.fetch;
+    installed = await installMockingServer({ mocks: [userHandler] });
+    const mocked = globalThis.fetch;
+    let wrapped = 0;
+    const wrapper: typeof fetch = (input, init) => {
+      wrapped += 1;
+      return mocked(input, init);
+    };
+
+    globalThis.fetch = wrapper;
+    const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+
+    expect(globalThis.fetch).toBe(wrapper);
+    expect(wrapped).toBe(1);
+    expect(result.status).toBe(400);
+    expect(original).not.toBe(mocked);
+  });
+
+  it('hands fetch back as a plain property when it is closed', async () => {
+    const original = globalThis.fetch;
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    installed.close();
+    installed = null;
+
+    expect(globalThis.fetch).toBe(original);
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'fetch')).toMatchObject({
+      value: original,
+      writable: true,
+      configurable: true,
+    });
+    expect(await fetchUser()).toEqual({ status: 200, body: { source: 'real' } });
   });
 });
 
@@ -342,6 +409,92 @@ describe('installMockingServer — sessions', () => {
     );
 
     expect(JSON.parse(body)).toEqual({ source: 'mock', variant: 'Error' });
+  });
+});
+
+describe('installMockingServer — installed again', () => {
+  it('answers a session with the handler the panel shows when two share a method and url', async () => {
+    const generated: HandlerConfigOption = {
+      ...userHandler,
+      name: 'Generated',
+      responseVariants: [
+        { name: 'Generated', status: 200, body: { source: 'mock', from: 'first' } },
+      ],
+    };
+    const written: HandlerConfigOption = {
+      ...userHandler,
+      name: 'Written',
+      url: `${BACKEND}/user/:userId`,
+      responseVariants: [{ name: 'Custom', status: 200, body: { source: 'mock', from: 'second' } }],
+    };
+    const mocks = [generated, written];
+    const sessions = createMockServer({ mocks });
+    installed = await installMockingServer({ mocks, sessions });
+    const created = await sessions.handle(
+      new Request('http://app.test/__mogu/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          configs: {
+            [getHandlerKey(written)]: { active: true, type: HandlerType.MANUAL, variant: 'Custom' },
+          },
+        }),
+      }),
+    );
+    const { id } = (await created.json()) as { id: string };
+
+    const result = await withMockingContext({ sessionId: id }, fetchUser);
+
+    expect(result.body).toEqual({ source: 'mock', from: 'second' });
+  });
+
+  it('takes edited handlers in without reading the Swagger documents again', async () => {
+    let docReads = 0;
+    const docs = http.createServer((_request, response) => {
+      docReads += 1;
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ openapi: '3.0.0', paths: {} }));
+    });
+    await new Promise<void>(resolve => docs.listen(0, '127.0.0.1', resolve));
+    const swagger = [
+      {
+        name: 'Docs',
+        configUrl: `http://127.0.0.1:${(docs.address() as AddressInfo).port}/openapi.json`,
+        serverUrl: BACKEND,
+      },
+    ];
+    try {
+      installed = await installMockingServer({ mocks: [userHandler], swagger });
+      expect(docReads).toBe(1);
+      const edited: HandlerConfigOption = {
+        ...userHandler,
+        responseVariants: [
+          { name: 'Error', status: 418, body: { source: 'mock', variant: 'Edited' } },
+        ],
+      };
+
+      // What a dev server does after a handler file changed: the same call, new handlers.
+      const again = await installMockingServer({ mocks: [edited], swagger: [...swagger] });
+      const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+
+      expect(again).toBe(installed);
+      expect(result).toEqual({ status: 418, body: { source: 'mock', variant: 'Edited' } });
+      expect(docReads).toBe(1);
+    } finally {
+      await new Promise(resolve => docs.close(resolve));
+    }
+  });
+
+  it('is not undone by closing an installation that was closed before', async () => {
+    const first = await installMockingServer({ mocks: [userHandler] });
+    first.close();
+    installed = await installMockingServer({ mocks: [userHandler] });
+
+    first.close();
+    const third = await installMockingServer({ mocks: [userHandler] });
+    const result = await withMockingContext({ cookie: cookieFor('Error') }, fetchUser);
+
+    expect(third).toBe(installed);
+    expect(result.status).toBe(400);
   });
 });
 

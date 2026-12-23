@@ -126,33 +126,56 @@ export const createSession = async (
     if (response.status === 204) return undefined as T;
 
     const payload = (await response.json().catch(() => null)) as
-      | (T & { error?: string; message?: string })
+      | (T & { error?: string; message?: string; nearest?: string[]; variants?: string[] })
       | null;
     if (!response.ok) {
+      // The server also says which names come close and which variants exist.
+      const hint = payload?.nearest?.length
+        ? ` Nearest: ${payload.nearest.join(', ')}.`
+        : payload?.variants?.length
+          ? ` It has: ${payload.variants.join(', ')}.`
+          : '';
       throw new MockSessionError(
         response.status,
         payload?.error ?? 'request_failed',
-        payload?.message ?? `${method} ${path} answered ${response.status}.`,
+        `${payload?.message ?? `${method} ${path} answered ${response.status}.`}${hint}`,
       );
     }
     return payload as T;
   };
 
-  const { scenario, label } = options;
-  const created = await call<{ id: string }>('POST', '/sessions', {
-    ...(label !== undefined ? { label } : {}),
-    ...(scenario === undefined
-      ? {}
-      : isScenario(scenario)
-        ? { configs: scenario.configs }
-        : { scenario }),
+  /** A scenario written out for the server: its configs, and its name when it has one. */
+  const written = (scenario: Scenario) => ({
+    configs: scenario.configs,
+    ...(scenario.name ? { name: scenario.name } : {}),
   });
-  const { id } = created;
+
+  const { scenario, label } = options;
+  const created = await call<{ id?: unknown } | null>('POST', '/sessions', {
+    ...(label !== undefined ? { label } : {}),
+    ...(scenario === undefined ? {} : isScenario(scenario) ? written(scenario) : { scenario }),
+  });
+  const id = created?.id;
+  if (typeof id !== 'string' || !id) {
+    // Something answered 200, but not a mock server: an app's fallback page when
+    // the route is not mounted there, or another API at that path.
+    throw new MockSessionError(
+      200,
+      'unexpected_response',
+      `${base}/sessions did not answer like a mock server. Is it mounted at "${endpoint || '/'}" with mountMockServer?`,
+    );
+  }
   const sessionPath = `/sessions/${encodeURIComponent(id)}`;
 
   if (context) {
     const cookies = [{ name: SESSION_COOKIE, value: id, url: origin }];
-    await ('addCookies' in context ? context.addCookies(cookies) : context.setCookies(cookies));
+    try {
+      await ('addCookies' in context ? context.addCookies(cookies) : context.setCookies(cookies));
+    } catch (error) {
+      // Nobody holds the session object yet, so nobody could close it.
+      await call('DELETE', sessionPath).catch(() => undefined);
+      throw error;
+    }
   }
 
   const query = (values: Record<string, string | number | undefined>): string => {
@@ -173,7 +196,7 @@ export const createSession = async (
       await call(
         'PUT',
         `${sessionPath}/scenario`,
-        isScenario(next) ? { configs: next.configs, name: next.name } : { scenario: next },
+        isScenario(next) ? written(next) : { scenario: next },
       );
     },
 
@@ -198,7 +221,13 @@ export const createSession = async (
     },
 
     async close() {
-      await call('DELETE', sessionPath);
+      try {
+        await call('DELETE', sessionPath);
+      } catch (error) {
+        // Already closed (a test and its cleanup both close): nothing left to do.
+        if (error instanceof MockSessionError && error.code === 'unknown_session') return;
+        throw error;
+      }
     },
   };
 };

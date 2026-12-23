@@ -5,6 +5,7 @@ import { labelOfAnswer, planAnswer, statusOfAnswer } from './respond';
 import { appendLog, createSessionStore, releaseWaiters, ruleFor, spendRule } from './session';
 import { CONTROL_PREFIX, DECIDE_PATH, SESSION_COOKIE, SESSION_HEADER, WHOAMI_PATH } from './types';
 
+import type { HandlerMatcher } from './matcher';
 import type { DecideTarget, MockDecision, MockServer, MockServerOptions, TabRef } from './types';
 import type { Scenario } from '../../types/handler';
 
@@ -26,7 +27,17 @@ const isControlPath = (pathname: string): boolean =>
  * response themselves from the decision, with their own handlers.
  */
 export const createMockServer = (options: MockServerOptions): MockServer => {
-  const matcher = createHandlerMatcher(options.mocks);
+  let current = createHandlerMatcher(options.mocks);
+  // Reads the current handlers on every call, so `update` reaches the control API too.
+  const matcher: HandlerMatcher = {
+    get entries() {
+      return current.entries;
+    },
+    match: (method, url) => current.match(method, url),
+    byKey: key => current.byKey(key),
+    byRef: ref => current.byRef(ref),
+    nearestByText: text => current.nearestByText(text),
+  };
   const scenarios = new Map<string, Scenario>(
     (options.scenarios ?? []).map(scenario => [scenario.id, scenario]),
   );
@@ -42,8 +53,11 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     const match = matcher.match(target.method, target.url);
     if (!match) return { kind: 'passthrough', reason: 'no_handler' };
 
+    // A tab session is the tab's copy, read by the tab's renders only: its id is
+    // not a mock session, so a request that names it as one gets the same answer
+    // as for an id nobody knows.
     const session = sessions.get(sessionId);
-    if (!session) return { kind: 'unknownSession', session: sessionId };
+    if (session?.kind !== 'agent') return { kind: 'unknownSession', session: sessionId };
 
     const startedAt = performance.now();
     const at = new Date().toISOString();
@@ -88,10 +102,10 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     readCookie(request.headers.get('cookie'), SESSION_COOKIE) ||
     null;
 
-  /** `GET <control>/whoami`: lets a page find out whether it runs inside a session. */
+  /** `GET` or `POST <control>/whoami`: lets a page find out whether it runs inside a session. */
   const whoami = (request: Request): Response => {
     const id = carriedSessionId(request);
-    return json({ id, known: id !== null && sessions.get(id) !== null });
+    return json({ id, known: id !== null && sessions.get(id)?.kind === 'agent' });
   };
 
   /**
@@ -136,8 +150,22 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
           `The mock server only serves paths below ${CONTROL_PREFIX}.`,
         );
       }
-      if (url.pathname === WHOAMI_PATH && request.method === 'GET') return whoami(request);
-      if (url.pathname === DECIDE_PATH) return await decideForPage(request);
+      // With a trailing slash too, like the other routes: an app that redirects
+      // every path to its slash form (Next.js `trailingSlash`) sends these that way.
+      const pathname = url.pathname.replace(/\/+$/, '');
+      if (pathname === WHOAMI_PATH) {
+        // A page asks with a POST, so the request carries its `Origin` and the
+        // mounted route's origin rule applies to it as it does to a write.
+        if (request.method !== 'GET' && request.method !== 'POST') {
+          throw new ControlError(
+            405,
+            'method_not_allowed',
+            `${request.method} is not supported on this path.`,
+          );
+        }
+        return whoami(request);
+      }
+      if (pathname === DECIDE_PATH) return await decideForPage(request);
       return await control.handle(request, url);
     } catch (error) {
       if (error instanceof ControlError) {
@@ -172,6 +200,14 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     handle,
     decide,
     readTab,
+
+    update({ mocks, scenarios: nextScenarios }) {
+      current = createHandlerMatcher(mocks);
+      if (nextScenarios) {
+        scenarios.clear();
+        nextScenarios.forEach(scenario => scenarios.set(scenario.id, scenario));
+      }
+    },
 
     async close() {
       sessions.list().forEach(releaseWaiters);

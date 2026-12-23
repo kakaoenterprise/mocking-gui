@@ -1,4 +1,5 @@
 import { ControlError, isRecord } from './http';
+import { MAX_DELAY_MS } from './session';
 import { getVariantKey } from '../../utils/common/keys';
 
 import type { HandlerEntry, HandlerMatcher } from './matcher';
@@ -30,8 +31,8 @@ export const requireHandler = (matcher: HandlerMatcher, ref: unknown): HandlerEn
 
 const parseDelay = (value: unknown): number | undefined => {
   if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw invalid('"delay" must be a non-negative number of milliseconds.');
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_DELAY_MS) {
+    throw invalid(`"delay" must be a number of milliseconds from 0 to ${MAX_DELAY_MS}.`);
   }
   return value;
 };
@@ -72,6 +73,15 @@ const parseInlineResponse = (value: unknown): InlineResponse => {
         throw invalid('"response.headers" must be an object of strings.');
       }
       parsedHeaders[name] = headerValue;
+    }
+    try {
+      // What the answer is built with later: a name or value it refuses (a space
+      // in the name, a character outside Latin-1) would fail every request.
+      new Headers(parsedHeaders);
+    } catch (error) {
+      throw invalid(
+        `"response.headers" cannot be sent: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 

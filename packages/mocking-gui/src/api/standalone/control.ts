@@ -1,6 +1,14 @@
 import { ControlError, errorJson, json, readJsonObject } from './http';
 import { parsePick, requireHandler } from './pick';
-import { addRule, parseConfigs, parseTabConfigs, readLog, waitForRequests } from './session';
+import {
+  addRule,
+  LOG_LIMIT,
+  parseConfigs,
+  parseTabConfigs,
+  readLog,
+  waitForRequests,
+} from './session';
+import { MAX_TAB_REVISION } from './tabRef';
 import { CONTROL_PREFIX, SESSION_COOKIE, SESSION_HEADER } from './types';
 import { isUuidV4 } from '../../utils/common/id';
 import { getVariantKey } from '../../utils/common/keys';
@@ -57,8 +65,9 @@ const intParam = (url: URL, name: string, fallback: number, minimum = 0): number
   const raw = url.searchParams.get(name);
   if (raw === null || raw === '') return fallback;
 
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < minimum) {
+  // Plain digits only: `Number` would also read "1e2", "0x10", "+3" and " 5".
+  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(value) || value < minimum) {
     throw new ControlError(
       400,
       'invalid_query',
@@ -66,6 +75,35 @@ const intParam = (url: URL, name: string, fallback: number, minimum = 0): number
     );
   }
   return value;
+};
+
+/** `count` of a wait: the store keeps that many requests of one handler to count. */
+const waitCount = (url: URL): number => {
+  const count = intParam(url, 'count', 1, 1);
+  if (count > LOG_LIMIT) {
+    throw new ControlError(400, 'invalid_query', `"count" must be at most ${LOG_LIMIT}.`);
+  }
+  return count;
+};
+
+/**
+ * `name` of a scenario the caller wrote out as `configs`. With a registered
+ * scenario or a session to copy (`source`) the name comes from there, so one
+ * given next to it is refused rather than ignored.
+ */
+const scenarioNameOf = (
+  body: Record<string, unknown>,
+  source: string | undefined,
+): string | undefined => {
+  const name = optionalString(body, 'name');
+  if (name !== undefined && (source !== undefined || body.configs === undefined)) {
+    throw new ControlError(
+      400,
+      'invalid_body',
+      '"name" names a scenario written out as "configs"; it cannot be given with "scenario" or "from".',
+    );
+  }
+  return name;
 };
 
 const methodNotAllowed = (method: string) =>
@@ -124,7 +162,7 @@ export const createControlApi = ({
 
   const createSession = async (request: Request): Promise<Response> => {
     const body = await readJsonObject(request);
-    rejectUnknownFields(body, ['scenario', 'from', 'configs', 'label']);
+    rejectUnknownFields(body, ['scenario', 'from', 'configs', 'label', 'name']);
 
     const input: CreateSessionInput = {
       scenario: optionalString(body, 'scenario'),
@@ -132,7 +170,10 @@ export const createControlApi = ({
       label: optionalString(body, 'label'),
       configs: body.configs === undefined ? undefined : parseConfigs(body.configs, matcher),
     };
-    return json(connectionOf(sessions.create(input)), 201);
+    const name = scenarioNameOf(body, input.scenario ?? input.from);
+    const session = sessions.create(input);
+    if (name !== undefined) session.scenario = name;
+    return json(connectionOf(session), 201);
   };
 
   const sessionRoute = async (
@@ -177,11 +218,17 @@ export const createControlApi = ({
             'Give either "scenario" or "configs", not both.',
           );
         }
-        session.configs = parseConfigs(body.configs, matcher);
-        session.scenario = optionalString(body, 'name') ?? null;
+        // Everything is read before anything is assigned: a refused body
+        // leaves the session as it was.
+        const configs = parseConfigs(body.configs, matcher);
+        const name = scenarioNameOf(body, undefined);
+        session.configs = configs;
+        session.scenario = name ?? null;
         session.rules = [];
       } else {
-        sessions.applyScenario(session, requiredString(body, 'scenario'));
+        const scenario = requiredString(body, 'scenario');
+        scenarioNameOf(body, scenario);
+        sessions.applyScenario(session, scenario);
       }
       return json({ id: session.id, scenario: session.scenario });
     }
@@ -212,7 +259,7 @@ export const createControlApi = ({
       const entries = readLog(session, {
         since: intParam(url, 'since', 0),
         key: handlerRef ? requireHandler(matcher, handlerRef).key : undefined,
-        screen: url.searchParams.get('screen') ?? undefined,
+        screen: url.searchParams.get('screen') || undefined,
       });
       return json({ entries, lastSeq: session.lastSeq });
     }
@@ -226,7 +273,7 @@ export const createControlApi = ({
       const result = await waitForRequests(
         session,
         requireHandler(matcher, handlerRef).key,
-        intParam(url, 'count', 1, 1),
+        waitCount(url),
         intParam(url, 'since', 0),
         Math.min(intParam(url, 'timeout', DEFAULT_WAIT_TIMEOUT_MS), MAX_WAIT_TIMEOUT_MS),
       );
@@ -292,8 +339,17 @@ export const createControlApi = ({
       const body = await readJsonObject(request);
       rejectUnknownFields(body, ['revision', 'configs']);
       const { revision } = body;
-      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
-        throw new ControlError(400, 'invalid_body', '"revision" must be a non-negative integer.');
+      if (
+        typeof revision !== 'number' ||
+        !Number.isInteger(revision) ||
+        revision < 0 ||
+        revision > MAX_TAB_REVISION
+      ) {
+        throw new ControlError(
+          400,
+          'invalid_body',
+          `"revision" must be an integer from 0 to ${MAX_TAB_REVISION}.`,
+        );
       }
       const applied = sessions.putTab(id, revision, parseTabConfigs(body.configs));
       return json({ id, revision, applied });

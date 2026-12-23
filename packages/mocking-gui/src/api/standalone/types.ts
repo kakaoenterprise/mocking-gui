@@ -106,6 +106,14 @@ export interface MockServer {
     ref: TabRef,
     options?: { waitMs?: number },
   ): Promise<Record<string, StoredHandlerVariants> | null>;
+  /**
+   * Replaces the handlers, and the scenarios when given, and keeps every
+   * session. For a dev server that evaluates a handler file again after an edit
+   * while the store lives on (on `globalThis`): a session's configs and picks
+   * stay, keyed by handler key, and from then on they are matched against the
+   * edited handlers.
+   */
+  update(options: Pick<MockServerOptions, 'mocks' | 'scenarios'>): void;
   /** Ends every pending `wait` call with `ok: false`. */
   close(): Promise<void>;
 }

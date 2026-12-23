@@ -13,6 +13,7 @@ import { toMswPath } from '../../utils/handler/pathParams';
 import { reconstructHandlerConfigsFromCookie } from '../../utils/server/state';
 import { mergeHandlersWithSwagger } from '../../utils/swagger/merge';
 import { answerFromDecision, indexByKey } from '../standalone/decision';
+import { isHttpUrl } from '../standalone/matcher';
 
 import type { MockingContextResolver, MockingRequestContext } from './context';
 import type { SwaggerSources } from './swaggerSources';
@@ -77,6 +78,11 @@ export interface InstalledMockingServer {
 }
 
 interface Installation extends InstalledMockingServer {
+  /**
+   * Takes new options when their Swagger sources are the ones already loaded,
+   * so the documents are not read again; `false` when they differ.
+   */
+  reuse(options: InstallMockingServerOptions): boolean;
   update(options: InstallMockingServerOptions, swagger: SwaggerSources): void;
   /** Takes in a Swagger source that loaded after the installation, if `swagger` is still the current one. */
   refresh(swagger: SwaggerSources): void;
@@ -100,6 +106,50 @@ const syncKeyOf = (cookie: string | null | undefined): string => {
   return `${single}|${chunks}`;
 };
 
+/**
+ * Keeps MSW's `fetch` in place when the `fetch` from before the installation is
+ * assigned again. A dev server does that: Next.js puts back the `fetch` it saw
+ * when it started on every server-side hot reload (`resetFetch` in its router
+ * server), and the interceptor, installed once, would be gone after the first
+ * edited file while the page's worker went on mocking. Any other value is kept
+ * as assigned, so a wrapper (Next.js's own cache layer, a tracer) still wraps
+ * the mocked `fetch`. Not done in production, where nothing reloads. Returns
+ * the function that makes `fetch` a plain property again.
+ */
+const keepFetchPatched = (pristine: typeof fetch): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
+  const patched = globalThis.fetch;
+  if (
+    globalThis.process?.env?.NODE_ENV === 'production' ||
+    !descriptor?.configurable ||
+    patched === pristine
+  ) {
+    return () => {};
+  }
+
+  let current = patched;
+  const get = () => current;
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    enumerable: descriptor.enumerable,
+    get,
+    set(next: typeof fetch) {
+      current = next === pristine ? patched : next;
+    },
+  });
+
+  return () => {
+    // Left alone when something else redefined the property meanwhile.
+    if (Object.getOwnPropertyDescriptor(globalThis, 'fetch')?.get !== get) return;
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      enumerable: descriptor.enumerable,
+      writable: true,
+      value: current,
+    });
+  };
+};
+
 /** Answers of `canAnswer` are kept per request target while the handlers stay the same. */
 const TARGET_CACHE_LIMIT = 1000;
 
@@ -120,22 +170,34 @@ const createTargetFilter = (handlers: HandlerState[]): ((request: Request) => bo
 
   return request => {
     const url = new URL(request.url);
+    // `fetch` also reads `data:` and `blob:` urls, which no handler answers.
+    if (!isHttpUrl(url)) return false;
     const method = request.method.toLowerCase();
     const target = `${method} ${url.origin}${url.pathname}`;
     const cached = cache.get(target);
     if (cached !== undefined) return cached;
 
     // A path-only handler url is matched against the request's own origin.
-    const result = routes.some(
-      route =>
-        (route.method === 'all' || route.method === method) &&
-        matchRequestUrl(url, route.path, url.origin).matches,
-    );
+    const result = routes.some(route => {
+      if (route.method !== 'all' && route.method !== method) return false;
+      try {
+        return matchRequestUrl(url, route.path, url.origin).matches;
+      } catch {
+        // A path parameter with a malformed escape: the backend's to refuse.
+        return false;
+      }
+    });
     if (cache.size >= TARGET_CACHE_LIMIT) cache.clear();
     cache.set(target, result);
     return result;
   };
 };
+
+/** Which Swagger documents an installation reads, to tell whether a new call names the same ones. */
+const swaggerKeyOf = (options: InstallMockingServerOptions): string =>
+  JSON.stringify(
+    (options.swagger ?? []).map(source => [source.configUrl, source.serverUrl ?? null]),
+  );
 
 const mergeHandlers = (
   options: InstallMockingServerOptions,
@@ -240,7 +302,9 @@ const createInstallation = (
   // request, from the browser request being rendered, so concurrent renders with
   // different states never see each other's handlers.
   const server: SetupServer = setupServer(
-    http.all('*', async ({ request }) => {
+    // A pattern rather than `'*'`: MSW decodes what a wildcard captures, and a url
+    // with a malformed escape (`%E0%A4%A`) would fail the fetch before it got here.
+    http.all(/.*/, async ({ request }) => {
       // A Swagger source that failed is read again in the background, started by a
       // backend request rather than a timer, so an idle server does nothing.
       swagger.retry();
@@ -284,9 +348,20 @@ const createInstallation = (
       return response ?? passthrough();
     }),
   );
+  const pristineFetch = globalThis.fetch;
   server.listen({ onUnhandledRequest: 'bypass' });
+  const releaseFetch = keepFetchPatched(pristineFetch);
+  let closed = false;
 
-  return {
+  const installation: Installation = {
+    reuse(nextOptions) {
+      if (swaggerKeyOf(nextOptions) !== swaggerKeyOf(options)) return false;
+      // The same array is the same handler file evaluation: nothing to convert again.
+      const edited = nextOptions.mocks !== options.mocks;
+      options = nextOptions;
+      if (edited) useHandlers(mergeHandlers(options, swagger.handlers()));
+      return true;
+    },
     update(nextOptions, nextSwagger) {
       options = nextOptions;
       swagger = nextSwagger;
@@ -297,10 +372,18 @@ const createInstallation = (
       if (loaded === swagger) useHandlers(mergeHandlers(options, swagger.handlers()));
     },
     close() {
+      // A second close must not take down an installation made after the first.
+      if (closed) return;
+      closed = true;
+      releaseFetch();
       server.close();
-      delete getGlobal().__MOCKING_GUI_INSTALLED_SERVER__;
+      const global = getGlobal();
+      if (global.__MOCKING_GUI_INSTALLED_SERVER__ === installation) {
+        delete global.__MOCKING_GUI_INSTALLED_SERVER__;
+      }
     },
   };
+  return installation;
 };
 
 /**
@@ -319,6 +402,12 @@ const createInstallation = (
 export const installMockingServer = async (
   options: InstallMockingServerOptions = {},
 ): Promise<InstalledMockingServer> => {
+  // Called again with the same Swagger sources (a dev server after an edited
+  // handler file, or once per render to pick such edits up): the documents that
+  // are loaded stay, and only the handlers are taken in.
+  const installed = getGlobal().__MOCKING_GUI_INSTALLED_SERVER__;
+  if (installed?.reuse(options)) return installed;
+
   const swagger: SwaggerSources = await loadSwaggerSources(options.swagger ?? [], {
     onChange: () => getGlobal().__MOCKING_GUI_INSTALLED_SERVER__?.refresh(swagger),
     // Called at server start, outside any request: reads started later, from

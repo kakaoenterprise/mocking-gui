@@ -1,4 +1,5 @@
 import { errorJson } from './http';
+import { uniqueHandlers } from './matcher';
 import { buildAnswer } from './respond';
 
 import { getHandlerKey } from '../../utils/common/keys';
@@ -7,20 +8,14 @@ import type { EngineHandler, MockDecision, StandaloneHandler } from './types';
 import type { HandlerConfigOption } from '../../types/config';
 
 /**
- * Handlers by key, the first one winning when two share a key: the same handler
- * the session's matcher picks for a request, so a decision is always built with
- * the handler it was made for.
+ * Handlers by key, duplicates removed the way the session's matcher removes
+ * them (the later of two with the same method and url), so a decision is always
+ * built with the handler it was made for.
  */
 export const indexByKey = <T extends Pick<HandlerConfigOption, 'method' | 'url'>>(
   handlers: readonly T[],
-): Map<string, T> => {
-  const index = new Map<string, T>();
-  for (const handler of handlers) {
-    const key = getHandlerKey(handler);
-    if (!index.has(key)) index.set(key, handler);
-  }
-  return index;
-};
+): Map<string, T> =>
+  new Map(uniqueHandlers(handlers).map(handler => [getHandlerKey(handler), handler]));
 
 /** Path parameters as MSW gives them, flattened to strings like the matcher's. */
 export const toParams = (params: Record<string, unknown> | undefined): Record<string, string> => {

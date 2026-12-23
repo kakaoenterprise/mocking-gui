@@ -202,6 +202,63 @@ describe('createSession', () => {
     await expect(session.apply('missing')).rejects.toMatchObject({ code: 'unknown_scenario' });
   });
 
+  it('tells the nearest handler names and the variants a handler has', async () => {
+    const { fetchIntoApp } = setup();
+    const session = await createSession(null, { origin: ORIGIN, fetch: fetchIntoApp });
+
+    await expect(session.pick('Get Usr', 'Success')).rejects.toThrow(/Get User/);
+    await expect(session.pick('Get User', 'Ok')).rejects.toThrow(/Success, Error/);
+  });
+
+  it('closes a session that is already gone without an error, so cleanup can run twice', async () => {
+    const { fetchIntoApp } = setup();
+    const session = await createSession(null, { origin: ORIGIN, fetch: fetchIntoApp });
+
+    await session.close();
+
+    await expect(session.close()).resolves.toBeUndefined();
+  });
+
+  it('does not leave a session on the server when the driver refuses the cookie', async () => {
+    const { server, fetchIntoApp } = setup();
+    const addCookies = vi.fn(async () => {
+      throw new Error('context closed');
+    });
+
+    await expect(
+      createSession({ addCookies }, { origin: ORIGIN, fetch: fetchIntoApp }),
+    ).rejects.toThrow('context closed');
+
+    const health = await server.handle(new Request(`${ORIGIN}/__mogu/health`));
+    expect(((await health.json()) as { sessions: number }).sessions).toBe(0);
+  });
+
+  it('applies a scenario without a name, as creating a session from it does', async () => {
+    const { fetchIntoApp, ask } = setup();
+    const session = await createSession(null, { origin: ORIGIN, fetch: fetchIntoApp });
+
+    await session.apply({ ...failing, name: '' });
+
+    expect(await ask(session.id)).toBe(400);
+  });
+
+  it('explains an answer that is not a mock server’s, such as an app’s fallback page', async () => {
+    const html: typeof fetch = async () =>
+      new Response('<!doctype html><title>app</title>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    const otherApi: typeof fetch = async () => Response.json({ ok: true });
+
+    await expect(createSession(null, { origin: ORIGIN, fetch: html })).rejects.toMatchObject({
+      name: 'MockSessionError',
+      code: 'unexpected_response',
+    });
+    await expect(createSession(null, { origin: ORIGIN, fetch: otherApi })).rejects.toMatchObject({
+      code: 'unexpected_response',
+    });
+  });
+
   it('explains an unreachable server', async () => {
     const failingFetch: typeof fetch = async () => {
       throw new TypeError('fetch failed');

@@ -1,3 +1,5 @@
+import { errorJson } from './http';
+
 import type { MockServer } from './types';
 
 export interface MountOptions {
@@ -9,10 +11,7 @@ export interface MountOptions {
 }
 
 const forbidden = (): Response =>
-  new Response(JSON.stringify({ error: 'cross_origin' }), {
-    status: 403,
-    headers: { 'content-type': 'application/json' },
-  });
+  errorJson(403, 'cross_origin', 'Only pages of the app itself may call its mock server.');
 
 const hostOf = (origin: string): string | null => {
   try {
@@ -32,12 +31,21 @@ const hostOf = (origin: string): string | null => {
  */
 const isCrossOrigin = (request: Request, url: URL): boolean => {
   const origin = request.headers.get('origin');
-  if (origin === null) return request.headers.get('sec-fetch-site') === 'cross-site';
+  if (origin === null) {
+    // A browser leaves `Origin` out of a plain GET, but says where it came from:
+    // `same-site` is another port or subdomain of the app's host.
+    const site = request.headers.get('sec-fetch-site');
+    return site === 'cross-site' || site === 'same-site';
+  }
   if (origin === url.origin) return false;
 
   const host = hostOf(origin);
   if (host === null) return true;
-  return host !== request.headers.get('host') && host !== request.headers.get('x-forwarded-host');
+  // A chain of proxies lists every host it passed: `app.dev, internal:3000`.
+  const forwarded = (request.headers.get('x-forwarded-host') ?? '')
+    .split(',')
+    .map(value => value.trim());
+  return host !== request.headers.get('host') && !forwarded.includes(host);
 };
 
 /** `/mogu/` and `mogu` become `/mogu`; `/` and the empty string become `''` (mounted at the root). */
@@ -61,10 +69,7 @@ export const mountMockServer = (
   return async request => {
     const url = new URL(request.url);
     if (url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {
-      return new Response(JSON.stringify({ error: 'not_found' }), {
-        status: 404,
-        headers: { 'content-type': 'application/json' },
-      });
+      return errorJson(404, 'not_found', `The mock server is mounted at ${base || '/'}.`);
     }
 
     if (isCrossOrigin(request, url)) return forbidden();

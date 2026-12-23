@@ -124,7 +124,7 @@ describe('mounted sessions', () => {
       const response = await post({ origin: 'https://evil.example' }, route);
 
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: 'cross_origin' });
+      expect(await response.json()).toMatchObject({ error: 'cross_origin' });
       expect(response.headers.has('access-control-allow-origin')).toBe(false);
       const list = await server.handle(new Request(`${APP}/__mogu/sessions`));
       expect(JSON.stringify(await list.json())).not.toContain('"scenario":"ok"');

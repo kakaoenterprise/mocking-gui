@@ -2,6 +2,9 @@ import { isUuidV4 } from '../../utils/common/id';
 
 import type { TabRef } from './types';
 
+/** The largest revision a ref carries: 15 digits, exact as a number. */
+export const MAX_TAB_REVISION = 999_999_999_999_999;
+
 /** `<tab id>.<revision>`, the value of the `mogu_tab` cookie and the `x-mogu-tab` header. */
 export const formatTabRef = ({ id, revision }: TabRef): string => `${id}.${revision}`;
 
