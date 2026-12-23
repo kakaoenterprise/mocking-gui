@@ -219,6 +219,11 @@ const createInstallation = (
       const context = await resolveContext(request);
       if (!context) return passthrough();
 
+      // A path-only handler url (`/api/users`) is matched on the origin of this
+      // request, as `canAnswer` and the session's matcher do: MSW cannot resolve
+      // one on its own in Node.
+      const resolution = { baseUrl: new URL(request.url).origin };
+
       if (context.sessionId && options.sessions) {
         // The session decides from the method and url alone; the answer is built
         // here from a clone, so a request let through still carries its body.
@@ -226,9 +231,12 @@ const createInstallation = (
           { method: request.method, url: request.url, origin: 'server' },
           context.sessionId,
         );
-        const answered = await answerFromDecision(decision, key => byKey.get(key), request, {
-          baseUrl: new URL(request.url).origin,
-        });
+        const answered = await answerFromDecision(
+          decision,
+          key => byKey.get(key),
+          request,
+          resolution,
+        );
         return answered ?? passthrough();
       }
 
@@ -236,11 +244,11 @@ const createInstallation = (
         // Built the way the tab's worker builds it, from the same panel state, so
         // the server render and the tab's own requests get the same answers.
         const configs = await options.sessions.readTab(context.tab);
-        const response = await getResponse(handlersForTab(configs), request);
+        const response = await getResponse(handlersForTab(configs), request, resolution);
         return response ?? passthrough();
       }
 
-      const response = await getResponse(handlersFor(context.cookie), request);
+      const response = await getResponse(handlersFor(context.cookie), request, resolution);
       return response ?? passthrough();
     }),
   );

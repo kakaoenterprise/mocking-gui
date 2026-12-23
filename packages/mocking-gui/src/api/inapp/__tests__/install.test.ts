@@ -80,7 +80,28 @@ afterEach(() => {
   installed = null;
 });
 
+/** The same route as `userHandler`, written without a host. */
+const pathOnlyHandler = (): HandlerConfigOption => ({ ...userHandler, url: '/api/user/:id' });
+
 describe('installMockingServer — panel cookie state', () => {
+  it('answers a path-only handler url on the origin of the backend request', async () => {
+    const handler = pathOnlyHandler();
+    installed = await installMockingServer({ mocks: [handler] });
+    const configs: Record<string, StoredHandlerVariants> = {
+      [getHandlerKey(handler)]: {
+        active: true,
+        type: HandlerType.MANUAL,
+        variant: 'Error',
+        delay: 0,
+      },
+    };
+    const cookie = `mocking_gui_sync=${encodeSyncState(configs, [handler] as HandlerState[])}`;
+
+    const result = await withMockingContext({ cookie }, fetchUser);
+
+    expect(result).toEqual({ status: 400, body: { source: 'mock', variant: 'Error' } });
+  });
+
   it('answers from the cookie of the browser request being rendered', async () => {
     installed = await installMockingServer({ mocks: [userHandler] });
 
@@ -425,6 +446,32 @@ describe('installMockingServer — tab sessions (ADR-0018)', () => {
     expect(results.filter(result => result.body.variant === result.expected)).toHaveLength(50);
   });
 
+  it('answers a path-only handler url the way the agent session and the tab’s worker do', async () => {
+    const handler = pathOnlyHandler();
+    const sessions = createMockServer({ mocks: [handler] });
+    await sessions.handle(
+      new Request(`http://mogu.test/__mogu/tabs/${TAB_A}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          revision: 1,
+          configs: {
+            [getHandlerKey(handler)]: {
+              active: true,
+              type: HandlerType.MANUAL,
+              variant: 'Error',
+              delay: 0,
+            },
+          },
+        }),
+      }),
+    );
+    installed = await installMockingServer({ mocks: [handler], sessions });
+
+    const result = await withMockingContext({ tab: { id: TAB_A, revision: 1 } }, fetchUser);
+
+    expect(result).toEqual({ status: 400, body: { source: 'mock', variant: 'Error' } });
+  });
+
   it('gives an agent session priority over the tab', async () => {
     const sessions = createMockServer({
       mocks: [userHandler],
@@ -468,10 +515,15 @@ describe('installMockingServer — tab sessions (ADR-0018)', () => {
 
     const startedAt = Date.now();
     const first = await withMockingContext({ tab: { id: TAB_A, revision: 5 } }, fetchUser);
+    const firstMs = Date.now() - startedAt;
     await withMockingContext({ tab: { id: TAB_A, revision: 5 } }, fetchUser);
+    await withMockingContext({ tab: { id: TAB_A, revision: 5 } }, fetchUser);
+    const totalMs = Date.now() - startedAt;
 
     expect(first.body).toEqual({ source: 'mock', variant: 'Error' });
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2 * 300 - 10);
+    // The first backend request waits; the next ones of that tab and revision do not wait again.
+    expect(firstMs).toBeGreaterThanOrEqual(300 - 10);
+    expect(totalMs).toBeLessThan(2 * 300);
     expect(warn.mock.calls.filter(([text]) => String(text).includes(TAB_A))).toHaveLength(1);
     warn.mockRestore();
   });

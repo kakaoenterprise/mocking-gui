@@ -302,21 +302,23 @@ Limits: sessions are kept in the memory of one server process; the panel of a pa
 
 With the setup above, a page that is not inside a session keeps a copy of its panel state on the mounted server, named by the tab's id, and the server renders each browser request with the state of the tab it comes from. Two windows side by side and a tab in the background get their own state, and the state is not limited by the cookie budget. The tab keeps the original state; the server's copy only follows it, so the page's own requests are still answered in the browser.
 
-| What                     | How                                                                                                                                                    |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| The tab sends its state  | `POST <endpoint>/__mogu/tabs/<tab id>` with `{ revision, configs }`, as a beacon, when the page loads, when the tab is shown again and on every change |
-| A reload names the tab   | `mogu_tab=<tab id>.<revision>` cookie, written when the page loads, when the window gets focus, when the tab is shown again and on every change        |
-| Next.js requests name it | The worker adds `x-mogu-tab` to the app's own requests with `RSC: 1` or `Next-Action` (page transitions, `router.refresh()`, server actions)           |
-| Order on the server      | Mock session, then tab, then `mocking_gui_sync`, then the handlers' defaults                                                                           |
-| Copy behind the request  | The render waits up to 300 ms for the revision the request names, then renders with the copy it has and logs a warning once per process                |
-| Unknown tab              | Rendered with the handlers' defaults, not an error: the tab sends its state again when it loads or is shown                                            |
-| Tab session nobody uses  | Dropped after 30 minutes without a write or a read                                                                                                     |
+| What                     | How                                                                                                                                                                                                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The tab sends its state  | `POST <endpoint>/__mogu/tabs/<tab id>` with `{ revision, configs }`, as a beacon, when the page loads, when the window gets focus, when the tab is shown again and on every change. Before a Next.js request it is sent again first when the last send is older than 5 s |
+| A reload names the tab   | `mogu_tab=<tab id>.<revision>` cookie, written when the page loads, when the window gets focus, when the tab is shown again and on every change                                                                                                                          |
+| Next.js requests name it | The worker adds `x-mogu-tab` to the app's own requests with `RSC: 1` or `Next-Action` (page transitions, `router.refresh()`, server actions)                                                                                                                             |
+| Order on the server      | Mock session, then tab, then `mocking_gui_sync`, then the handlers' defaults                                                                                                                                                                                             |
+| Copy behind the request  | The first backend request of that tab and revision waits up to 300 ms for the revision the request names; then it and the following ones are answered from the copy the server has, and a warning is logged once per process                                             |
+| Unknown tab              | Rendered with the handlers' defaults, not an error: the tab sends its state again when it loads, gets focus or is shown, and before a Next.js request once 5 s have passed                                                                                               |
+| Tab session nobody uses  | Dropped after 30 minutes without a write or a read                                                                                                                                                                                                                       |
 
 `GET <endpoint>/__mogu/sessions` lists tab sessions with `kind: 'tab'` and their `revision`. A tab session can be read and deleted, not changed with picks or scenarios (`409 tab_session`); create a session with `{ from: '<tab id>' }` to start from a tab's state and change that.
 
 Limits:
 
-- The first render after the server restarts or the tab session expired uses the defaults.
+- The first render after the server restarts or the tab session expired uses the defaults. A tab that only navigates inside the page gets its state back with the first Next.js request sent more than 5 s after its last send.
+- A page transition the server redirects (a middleware redirect) is sent without `x-mogu-tab` and named by the cookie, so in a background tab that one render uses the state of the tab the user saw last. A response built by the worker is never `redirected`, and Next.js needs that flag to move the address.
+- With the tab session on, the worker's `onUnhandledRequest` still sees every request no handler matches.
 - The first document request of a new tab, a restored session or a reopened tab carries the id of the tab the user saw last, so that first render uses that tab's state.
 - A reload clicked in an inactive window may reach the server before the window's focus rewrote the cookie.
 - Code that changes the panel state and calls `location.reload()` in the same task can render the previous state in Chromium. A reload the user starts after a change is not affected.

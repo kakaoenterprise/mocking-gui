@@ -139,6 +139,22 @@ describe('tab sessions — readTab', () => {
     warn.mockRestore();
   });
 
+  it('waits once for a revision that never came, then answers at once until the tab sends again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = createServer();
+    await server.readTab({ id: TAB, revision: 3 }, { waitMs: 30 });
+
+    const startedAt = performance.now();
+    expect(await server.readTab({ id: TAB, revision: 3 }, { waitMs: 1000 })).toBeNull();
+    expect(performance.now() - startedAt).toBeLessThan(500);
+
+    // A newer revision of that tab is a new change on its way: worth a wait again.
+    const pending = server.readTab({ id: TAB, revision: 4 }, { waitMs: 1000 });
+    await putTab(server, 4, { [PRODUCTS]: manual('ok') });
+    expect(await pending).toEqual({ [PRODUCTS]: manual('ok') });
+    warn.mockRestore();
+  });
+
   it('drops a tab session nobody used for 30 minutes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const server = createServer();

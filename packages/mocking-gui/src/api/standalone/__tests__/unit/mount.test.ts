@@ -65,6 +65,15 @@ describe('mountMockServer', () => {
     }
   });
 
+  it('serves from the root when the base path is "/" or empty', async () => {
+    const server = createMockServer({ mocks: [products] });
+
+    for (const basePath of ['/', '']) {
+      const route = mountMockServer(server, { basePath });
+      expect((await route(new Request(`${APP}/__mogu/health`))).status).toBe(200);
+    }
+  });
+
   it('answers 404 for a path outside the base path', async () => {
     const { route } = setup();
 

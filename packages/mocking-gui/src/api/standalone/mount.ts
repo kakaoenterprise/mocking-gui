@@ -2,9 +2,8 @@ import type { MockServer } from './types';
 
 export interface MountOptions {
   /**
-   * Path the mock server is mounted at inside the app (e.g. `/mogu`). The control
-   * API is then served at `<basePath>/__mogu/...` and the session path prefix at
-   * `<basePath>/s/<id>/...`.
+   * Path the mock server is mounted at inside the app (e.g. `/mogu`), or `/` for
+   * the root. The control API is then served at `<basePath>/__mogu/...`.
    */
   basePath: string;
 }
@@ -41,9 +40,10 @@ const isCrossOrigin = (request: Request, url: URL): boolean => {
   return host !== request.headers.get('host') && host !== request.headers.get('x-forwarded-host');
 };
 
+/** `/mogu/` and `mogu` become `/mogu`; `/` and the empty string become `''` (mounted at the root). */
 const normalizeBasePath = (basePath: string): string => {
-  const trimmed = basePath.replace(/\/+$/, '');
-  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  const trimmed = basePath.replace(/^\/+|\/+$/g, '');
+  return trimmed ? `/${trimmed}` : '';
 };
 
 /**

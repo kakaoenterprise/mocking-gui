@@ -1,5 +1,5 @@
 ---
-version: 1.2.0
+version: 1.3.0
 name: 'ADR-0018: 서버 렌더 앱에서 패널 상태를 탭 session으로 저장소에 둔다 (experimental)'
 type: adr
 status: proposed
@@ -161,6 +161,22 @@ Firefox에서 `keepalive` fetch를 보내고 50ms 뒤에 새로고침하면 10/1
 - headless 브라우저라 `focus`와 `visibilitychange`는 이벤트를 직접 보내 흉내 냈습니다.
 - Chromium에서 같은 task 안의 beacon은 서버 기록상 도착하지 않았고, 렌더는 300ms를 기다린 뒤 이전 사본으로 그려졌습니다. 사람이 누르는 새로고침은 스위치를 누른 task와 다른 task에서 시작하므로 해당하지 않습니다. 라이브러리 안에는 상태를 바꾸고 바로 새로고침하는 코드가 없습니다.
 
+**점검 6: PR 50 리뷰(2026-12-23)에서 나온 항목**
+
+조건은 점검 4·5와 같고 포트만 3111입니다. 예제 앱에 검증용 페이지와 `proxy.ts`(`/verify-rd/from` → `/verify-rd/to` 307)를 더해 시험했고 커밋하지 않았습니다.
+
+| 확인한 것                                                                                 | 고치기 전 (`13b0966`)                            | 고친 뒤                               |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------- |
+| 탭 session 페이지에서 `Link`로 이동, 서버가 그 요청을 307로 돌림. 이동 뒤의 주소          | Chromium·WebKit 5/5 원래 주소(`/verify-rd/from`) | Chromium·WebKit 10/10 `/verify-rd/to` |
+| 같은 이동을 에이전트 session 페이지(탭 ID 헤더 handler 없음)에서                          | Chromium·WebKit 5/5 `/verify-rd/to`              | 10/10 `/verify-rd/to`                 |
+| 서버에서 탭 사본을 지운 뒤 창에 `focus` 이벤트                                            | (재지 않음)                                      | 세 브라우저 모두 사본 복구            |
+| 사본을 지운 뒤 5초 안의 RSC 요청 / 5.2초 뒤의 RSC 요청                                    | (재지 않음)                                      | 세 브라우저 모두 복구 안 됨 / 복구    |
+| 서버가 모르는 탭으로 mock 대상 url을 순서대로 3번 fetch (단위 테스트 환경, 브라우저 없음) | 917ms                                            | 첫 요청만 대기 (단위 테스트로 고정)   |
+
+- 화면은 `/verify-rd/to`인데 주소가 남던 원인: worker가 만들어 주는 응답은 `redirected`가 항상 `false`이고, Next의 라우터는 이 값이 참일 때만 주소를 응답의 주소로 바꿉니다(Next 16.3.5 `fetch-server-response.js`).
+- worker가 307 응답을 돌려주고 브라우저가 따라가게 하는 방법도 시험했습니다. Chromium은 5/5 고쳐졌지만 WebKit은 따라간 뒤에도 `redirected`가 `false`여서 5/5 그대로였습니다. 그래서 redirect된 GET은 답하지 않고 원래 요청을 worker가 직접 보내게 했습니다(결정 3).
+- Firefox는 서버가 redirect하는 RSC 요청이 탭 ID 헤더 handler가 없는 에이전트 session 페이지에서도 실패했습니다(`A ServiceWorker intercepted the request and encountered an unexpected error`, `mockServiceWorker.js`). 이 문서의 변경과 무관하고, `main`에서 같은지는 확인하지 않았습니다.
+
 ---
 
 ## 결정
@@ -213,7 +229,8 @@ sequenceDiagram
   - 탭 ID는 ADR-0015의 UUID v4입니다. 에이전트 session ID(12자리 16진수)와 형식이 달라서 섞이지 않습니다.
 - `configs`는 탭 store의 `handlerConfigs`와 같은 타입(`Record<string, StoredHandlerVariants>`)입니다. 지금 session의 `configs`가 이미 이 타입입니다.
 - `revision`은 탭이 `sessionStorage`에 두는 정수입니다. `handlerConfigs`가 바뀔 때마다 1씩 올립니다. 서버는 가진 사본보다 작은 revision의 요청은 무시합니다. 늦게 도착한 옛 요청이 새 상태를 덮지 않게 하려는 것입니다.
-- 탭은 `handlerConfigs`가 바뀔 때, 페이지를 처음 불러올 때, 탭이 다시 보일 때, bfcache에서 돌아올 때, 탭 ID가 다시 발급될 때 상태를 보냅니다.
+- 탭은 `handlerConfigs`가 바뀔 때, 페이지를 처음 불러올 때, 창이 포커스를 받을 때, 탭이 다시 보일 때, bfcache에서 돌아올 때, 탭 ID가 다시 발급될 때 상태를 보냅니다.
+- 서버는 사본이 사라진 사실(재시작, 만료)을 탭에 알리지 않습니다. 그래서 worker가 Next 요청에 헤더를 붙이기 전에, 마지막 전송이 5초보다 오래됐으면 상태를 먼저 다시 보내고 응답(최대 1초)을 기다린 뒤 요청을 보냅니다. 새로고침이 아니라서 beacon이 아닌 `fetch`를 기다립니다. 5초와 1초는 측정값이 아닙니다. 페이지 안에서만 이동하는 탭이 기본 상태로 렌더되는 시간을 줄이는 값이고, 대가는 간격마다 같은 origin 요청 한 번입니다.
 - 상태는 `navigator.sendBeacon`으로 보냅니다.
   - 점검 3에서 일반 요청은 WebKit에서 새로고침과 겹치면 끊겼습니다.
   - 점검 4에서 MSW worker를 거친 `keepalive` fetch는 Firefox에서 새로고침과 겹치면 모두 사라졌고, beacon은 세 브라우저 모두 새로고침 응답 전에 도착했습니다.
@@ -235,6 +252,8 @@ sequenceDiagram
 - **페이지 JS가 보내는 앱 서버 요청** (Next의 RSC 요청, server action, `router.refresh()`)
   - worker가 같은 origin 요청 가운데 `RSC: 1` 또는 `Next-Action` 헤더가 있는 것에 `x-mogu-tab: <탭 ID>.<revision>` 헤더를 붙여 다시 보냅니다.
   - 점검 2에서 세 브라우저 모두 동작했습니다. 이 헤더 덕분에 뒤에 있는 탭의 요청도 그 탭의 ID로 처리됩니다.
+  - 이 handler는 Next 요청에만 맞습니다. 모든 요청에 맞는 handler는 응답을 내지 않아도 MSW가 "처리됨"으로 보아, 앱의 `onUnhandledRequest`가 한 번도 불리지 않습니다.
+  - 서버가 redirect한 GET(미들웨어 redirect)은 다시 보낸 응답으로 답하지 않고, 원래 요청을 worker가 직접 보내게 둡니다. 이 요청에는 헤더가 없어 쿠키로 처리됩니다(점검 6).
   - worker가 아직 페이지를 제어하지 않는 순간의 요청은 헤더 없이 쿠키로 처리됩니다.
   - Next 밖의 프레임워크는 이 헤더 규칙이 맞지 않으므로 쿠키만 씁니다(ADR-0017 Open Question 5).
 - **브라우저에서 backend로 가는 요청**: 지금처럼 탭 handler가 직접 답하므로 탭 ID가 필요 없습니다.
@@ -252,12 +271,14 @@ sequenceDiagram
 
 탭 session은 `decide`를 거치지 않고, 서버가 사본의 `configs`로 탭의 worker와 같은 함수(`convertToMswHandler`)로 handler를 만들어 답합니다. 탭의 worker가 같은 상태로 만드는 응답과 같아야 하기 때문입니다. `decide`는 Swagger handler에 답하지 않고(`swagger_unsupported`), 탭 session에는 pick과 기록이 필요 없습니다. 같은 사본으로 만든 handler는 사본이 바뀔 때까지 재사용합니다.
 
+경로만 적은 handler url(`/api/users`)은 2번과 3번에서도 1번과 같이 backend 요청의 origin 기준으로 판정합니다. MSW는 Node에서 경로만 있는 url을 스스로 절대 주소로 바꾸지 못하므로 기준 주소를 넘깁니다. 넘기지 않던 `13b0966`에서는 같은 handler를 에이전트 session만 답했습니다(400, 탭과 쿠키는 실제 backend의 200).
+
 모르는 탭 ID는 404가 아니라 4번(기본 상태)으로 처리합니다. 모르는 에이전트 session은 테스트가 잘못 설정된 것이라 404로 알리는 것이 맞습니다. 반면 탭 session이 없는 것은 서버 재시작이나 만료 뒤에 생기는 정상적인 상황이고, 탭이 곧 다시 올립니다.
 
 **5. revision 맞추기**
 
 - 요청의 revision이 서버 사본보다 크면, 탭이 보낸 상태가 아직 도착하지 않은 것입니다. 바꾼 직후 바로 새로고침한 경우가 그렇습니다.
-- 인터셉터는 사본이 그 revision에 이를 때까지 최대 300ms 기다립니다.
+- 인터셉터는 사본이 그 revision에 이를 때까지 최대 300ms 기다립니다. 한 번 기다려서 오지 않은 탭과 revision은 기억해 두고, 같은 렌더의 다음 backend 요청부터는 기다리지 않습니다. 탭이 상태를 보내면 기억을 지웁니다.
   - 점검 3에서 늦게 도착한 요청을 기다린 시간은 최대 2.4ms였습니다.
   - 이 상한은 요청이 아예 오지 않을 때만 다 쓰입니다. 점검 4·5에서 그런 경우는 Chromium에서 같은 task 안에 바꾸고 `location.reload()`를 부를 때뿐이었습니다.
   - 개발 서버가 컴파일 중일 때의 지연은 재지 않았으므로, 관측값보다 여유를 크게 둡니다.
@@ -306,7 +327,8 @@ sequenceDiagram
   - beacon은 진행 중인 본문 합계가 64KiB로 제한됩니다. 패널 상태가 이보다 크면 일반 `fetch`로 보내고, 바꾼 직후 새로고침할 때 끊길 수 있습니다(점검 3·4).
   - 앱 코드가 같은 task 안에서 상태를 바꾸고 `location.reload()`를 부르면, Chromium에서는 이전 상태로 렌더될 수 있습니다(점검 5, 40회 중 30회). 사람이 시작하는 새로고침은 해당하지 않습니다.
   - 탭 session은 한 서버 프로세스의 메모리에 있습니다. 프로세스가 여러 개인 배포에서는 쓸 수 없고, 그런 앱은 `endpoint`를 설정하지 않고 쿠키 동기화를 씁니다.
-  - 서버 재시작이나 만료 직후의 첫 렌더는 기본 상태입니다.
+  - 서버 재시작이나 만료 직후의 첫 렌더는 기본 상태입니다. 새로고침 없이 페이지 안에서만 이동하면, 마지막 전송에서 5초가 지난 첫 Next 요청부터 탭의 상태로 돌아옵니다.
+  - 서버가 redirect한 페이지 이동은 쿠키로 처리되므로, 뒤에 있는 탭에서는 그 렌더 한 번이 마지막으로 본 탭의 상태로 그려집니다.
   - 새 탭의 첫 문서 요청에는 마지막으로 사용자가 본 탭의 ID가 실립니다. 새 탭은 아직 자기 ID가 없기 때문입니다. 그래서 첫 화면만 그 탭의 상태로 그려지고, 이후 요청부터는 새 탭의 ID가 쓰입니다. 지금 쿠키 동기화에서도 같은 일이 생깁니다.
   - 브라우저 세션 복원과 닫은 탭 다시 열기도 첫 문서 요청에 마지막 탭의 ID가 실립니다.
 

@@ -18,15 +18,28 @@ import type { HttpHandler } from 'msw';
  * so a server render answers with the state of the tab it renders for:
  *
  * - `POST <endpoint>/__mogu/tabs/<tab id>` sends `{ revision, configs }` on load,
- *   when the tab is shown again and on every change, as a beacon.
+ *   on focus, when the tab is shown again and on every change, as a beacon.
  * - The `mogu_tab=<tab id>.<revision>` cookie names the tab on a document request
  *   (a reload). It is written ahead of time, on load, focus, show and change:
  *   one written in `beforeunload` misses a Chromium reload (ADR-0018, check 1).
  * - The worker adds `x-mogu-tab` to the app's own Next.js requests, so a tab in
- *   the background is rendered with its own state too.
+ *   the background is rendered with its own state too. The server can lose its
+ *   copy without the tab knowing (a restart, the 30 minute expiry), so the state
+ *   is sent again before such a request once the last send is `TAB_RESEND_MS` old.
  *
  * The tab keeps the original state; the server's copy only follows it.
  */
+
+/**
+ * How old the last send may be before a Next.js request sends the state again
+ * first. The server does not tell a tab that its copy is gone, so this bounds
+ * how long a tab that only navigates inside the page is rendered from the
+ * handlers' defaults. Not measured: one extra same-origin request per interval.
+ */
+export const TAB_RESEND_MS = 5000;
+
+/** A Next.js request does not wait longer than this for the state sent before it. */
+const TAB_RESEND_TIMEOUT_MS = 1000;
 
 const trimEndpoint = (endpoint: string): string => endpoint.replace(/\/+$/, '');
 
@@ -65,6 +78,23 @@ const clearTabCookie = (id: string): void => {
 };
 
 let warnedSend = false;
+/** `Date.now()` of the last time this tab sent its state. */
+let lastSentAt = 0;
+
+const tabStateUrl = (endpoint: string, id: string): string =>
+  new URL(
+    `${trimEndpoint(endpoint)}${TABS_PATH}/${id}`,
+    globalThis.location?.href ?? 'http://localhost',
+  ).href;
+
+/** The state as a request the page's own worker lets through. */
+const tabStateRequest = (url: string, body: string): Request =>
+  bypass(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+    credentials: 'same-origin',
+  });
 
 /**
  * Sends the tab's state to the app server as a beacon. A reload may start right
@@ -80,10 +110,8 @@ export const sendTabState = (
   configs: Record<string, StoredHandlerVariants>,
 ): void => {
   const body = JSON.stringify({ revision: ref.revision, configs });
-  const url = new URL(
-    `${trimEndpoint(endpoint)}${TABS_PATH}/${ref.id}`,
-    globalThis.location?.href ?? 'http://localhost',
-  ).href;
+  const url = tabStateUrl(endpoint, ref.id);
+  lastSentAt = Date.now();
 
   if (
     typeof navigator.sendBeacon === 'function' &&
@@ -92,13 +120,7 @@ export const sendTabState = (
     return;
   }
 
-  const request = bypass(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body,
-    credentials: 'same-origin',
-  });
-  fetch(request)
+  fetch(tabStateRequest(url, body))
     .then(response => {
       if (response.ok || warnedSend) return;
       warnedSend = true;
@@ -111,24 +133,78 @@ export const sendTabState = (
     });
 };
 
+/** The tab session this document keeps, for the re-send before a Next.js request. */
+let activeSession: Pick<TabSessionOptions, 'endpoint' | 'readConfigs'> | null = null;
+let pendingResend: Promise<void> | null = null;
+
 /**
- * Worker handler that adds `x-mogu-tab` to the app's own Next.js requests: page
- * transitions and `router.refresh()` (`RSC: 1`) and server actions (`Next-Action`).
- * Other requests fall through to the next handler. Put it after the mock handlers.
+ * Sends the state again when the last send is old, and resolves once the server
+ * has it (or `TAB_RESEND_TIMEOUT_MS` passed). Awaited, unlike the beacon: the
+ * request that follows must be rendered from this copy, and no reload is under
+ * way that could cancel it. Requests that arrive together share one send.
+ */
+const resendIfStale = (): Promise<void> => {
+  if (pendingResend) return pendingResend;
+  if (!activeSession || Date.now() - lastSentAt < TAB_RESEND_MS) return Promise.resolve();
+
+  const ref = currentTabRef();
+  if (!ref) return Promise.resolve();
+
+  const { endpoint, readConfigs } = activeSession;
+  lastSentAt = Date.now();
+  pendingResend = fetch(
+    tabStateRequest(
+      tabStateUrl(endpoint, ref.id),
+      JSON.stringify({ revision: ref.revision, configs: readConfigs() }),
+    ),
+    { signal: AbortSignal.timeout(TAB_RESEND_TIMEOUT_MS) },
+  )
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .finally(() => {
+      pendingResend = null;
+    });
+  return pendingResend;
+};
+
+/** The app's own Next.js requests: page transitions and `router.refresh()` (`RSC: 1`), server actions (`Next-Action`). */
+const isOwnNextRequest = (request: Request): boolean => {
+  if (new URL(request.url).origin !== globalThis.location?.origin) return false;
+  const fromNext = request.headers.get('rsc') === '1' || request.headers.has('next-action');
+  return fromNext && !request.headers.has(TAB_HEADER);
+};
+
+/**
+ * Worker handler that adds `x-mogu-tab` to the app's own Next.js requests. It
+ * matches only those: a handler that matches a request counts as handling it for
+ * MSW, even without a response, so a catch-all here would silence the worker's
+ * `onUnhandledRequest` for every request. Put it after the mock handlers.
  */
 export const createTabHeaderHandler = (): HttpHandler =>
-  http.all(/.*/, ({ request }) => {
-    if (new URL(request.url).origin !== globalThis.location?.origin) return undefined;
-    const fromNext = request.headers.get('rsc') === '1' || request.headers.has('next-action');
-    if (!fromNext || request.headers.has(TAB_HEADER)) return undefined;
+  http.all(
+    ({ request }) => isOwnNextRequest(request),
+    async ({ request }) => {
+      await resendIfStale();
+      const ref = currentTabRef();
+      if (!ref) return undefined;
 
-    const ref = currentTabRef();
-    if (!ref) return undefined;
+      const headers = new Headers(request.headers);
+      headers.set(TAB_HEADER, formatTabRef(ref));
+      const response = await fetch(bypass(request, { headers }));
 
-    const headers = new Headers(request.headers);
-    headers.set(TAB_HEADER, formatTabRef(ref));
-    return fetch(bypass(request, { headers }));
-  });
+      // The page gets a response the worker builds, and such a response is never
+      // `redirected`. Next.js reads that flag to move the address to where a
+      // redirected navigation ended (a middleware redirect). So a redirected GET
+      // is not answered from here: without a response the worker sends the
+      // original request itself and the page gets the network's own response. That
+      // request carries no header, so its render is named by the `mogu_tab` cookie.
+      // A request with a body (a server action) is not sent a second time.
+      if (response.redirected && request.method === 'GET') return undefined;
+      return response;
+    },
+  );
 
 export interface TabSessionOptions {
   /** `experimental.session.endpoint` of the page. */
@@ -150,6 +226,8 @@ export const startTabSession = ({
   subscribe,
 }: TabSessionOptions): (() => void) => {
   clearSyncCookies();
+  const session = { endpoint, readConfigs };
+  activeSession = session;
 
   /** Names this tab in the cookie, then sends its state. Cookie first: a reload may follow at once. */
   const publish = () => {
@@ -157,12 +235,6 @@ export const startTabSession = ({
     if (!ref) return;
     writeTabCookie(ref);
     sendTabState(endpoint, ref, readConfigs());
-  };
-
-  /** The window got focus: the next reload, if any, is this tab's. */
-  const handleFocus = () => {
-    const ref = currentTabRef();
-    if (ref) writeTabCookie(ref);
   };
 
   const handleVisibilityChange = () => {
@@ -174,7 +246,9 @@ export const startTabSession = ({
   };
 
   publish();
-  window.addEventListener('focus', handleFocus);
+  // The window got focus: the next reload, if any, is this tab's. The state goes
+  // along, in case the server lost its copy while the window was left alone.
+  window.addEventListener('focus', publish);
   window.addEventListener('pageshow', handlePageShow);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   // A duplicated tab gets its own ID a moment after it loads.
@@ -185,7 +259,8 @@ export const startTabSession = ({
   });
 
   return () => {
-    window.removeEventListener('focus', handleFocus);
+    if (activeSession === session) activeSession = null;
+    window.removeEventListener('focus', publish);
     window.removeEventListener('pageshow', handlePageShow);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     stopId();

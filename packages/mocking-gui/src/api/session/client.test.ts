@@ -227,4 +227,18 @@ describe('createSession', () => {
 
     expect(seen).toEqual([`${ORIGIN}/internal/mocks/__mogu/sessions`]);
   });
+
+  it('calls a mock server mounted at the root', async () => {
+    const server = createMockServer({ mocks: [user] });
+    const route = mountMockServer(server, { basePath: '/' });
+    const seen: string[] = [];
+    const fetchIntoApp: typeof fetch = (input, init) => {
+      seen.push(String(input));
+      return route(new Request(input, init));
+    };
+
+    await createSession(null, { origin: ORIGIN, endpoint: '/', fetch: fetchIntoApp });
+
+    expect(seen).toEqual([`${ORIGIN}/__mogu/sessions`]);
+  });
 });

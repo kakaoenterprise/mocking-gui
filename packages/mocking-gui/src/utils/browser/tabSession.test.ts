@@ -9,13 +9,16 @@ import type { StoredHandlerVariants } from '@mocking-gui-types/handler';
 /**
  * Tab session, browser side (ADR-0018).
  * Validates: the tab names itself in the `mogu_tab` cookie before it sends its
- * state, sends the state as a beacon on load, show and change, rewrites only the
- * cookie on focus, and tags the app's own Next.js requests with `x-mogu-tab`.
+ * state, sends the state as a beacon on load, focus, show and change, sends it
+ * again before a Next.js request once the last send is old, and tags the app's
+ * own Next.js requests with `x-mogu-tab` without matching any other request.
  */
 
 type TabSessionModule = typeof import('./tabSession');
 
-const fetchSpy = vi.fn(async (_input: RequestInfo | URL) => new Response(null, { status: 200 }));
+const fetchSpy = vi.fn(
+  async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 }),
+);
 const beaconSpy = vi.fn((_url: string, _data?: BodyInit | null) => true);
 
 const loadModules = async () => {
@@ -144,7 +147,7 @@ describe('startTabSession', () => {
     expect(module.currentTabRef()).toEqual({ id: module.tabId, revision: 1 });
   });
 
-  it('takes the cookie back on focus without sending the state again', async () => {
+  it('takes the cookie back on focus and sends the state again, in case the server lost its copy', async () => {
     const module = await loadModules();
     const stop = start(module);
     document.cookie = 'mogu_tab=22222222-2222-4222-8222-222222222222.4; path=/';
@@ -153,7 +156,8 @@ describe('startTabSession', () => {
     window.dispatchEvent(new Event('focus'));
 
     expect(cookieValue('mogu_tab')).toBe(`${module.tabId}.0`);
-    expect(beaconSpy).not.toHaveBeenCalled();
+    expect(beaconSpy).toHaveBeenCalledTimes(1);
+    expect((await sentBodies())[0]).toEqual({ revision: 0, configs });
     stop();
   });
 
@@ -220,6 +224,102 @@ describe('createTabHeaderHandler', () => {
     expect(action.headers.get('next-action')).toBe('x');
     expect(await action.text()).toBe('a=1');
     expect(refresh.headers.get('x-mogu-tab')).toBe(`${module.tabId}.0`);
+  });
+
+  it('does not match other requests, so the worker still reports them as unhandled', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+    const run = (request: Request) => handler.run({ request, requestId: 'test' });
+
+    // `null` is "this handler does not apply"; anything else counts as handled for MSW.
+    expect(await run(new Request('http://localhost:3000/api/users'))).toBeNull();
+    expect(
+      await run(nextRequest('https://elsewhere.test/page', { 'next-action': 'x' })),
+    ).toBeNull();
+    expect(
+      await run(new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } })),
+    ).not.toBeNull();
+  });
+
+  it('sends the state first when the last send is old, so a copy the server lost is back for the render', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const module = await loadModules();
+      const stop = start(module);
+      const handler = module.createTabHeaderHandler();
+      const rscRequest = () =>
+        new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } });
+
+      // Fresh: the state went out on start, nothing is sent again.
+      await getResponse([handler], rscRequest());
+      expect(sentRequests().map(request => request.url)).toEqual([
+        'http://localhost:3000/page?_rsc=1',
+      ]);
+
+      fetchSpy.mockClear();
+      vi.advanceTimersByTime(module.TAB_RESEND_MS + 1);
+      await getResponse([handler], rscRequest());
+
+      const [state, page] = sentRequests();
+      expect(state.method).toBe('POST');
+      expect(state.url).toBe(`http://localhost:3000/mogu/__mogu/tabs/${module.tabId}`);
+      expect(await state.json()).toEqual({ revision: 0, configs });
+      expect(page.url).toBe('http://localhost:3000/page?_rsc=1');
+      expect(sentRequests()).toHaveLength(2);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send the state from a page that keeps no tab session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const module = await loadModules();
+      const handler = module.createTabHeaderHandler();
+      vi.advanceTimersByTime(60_000);
+
+      await getResponse(
+        [handler],
+        new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } }),
+      );
+
+      expect(sentRequests().map(request => request.url)).toEqual([
+        'http://localhost:3000/page?_rsc=1',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a redirected navigation through untouched, so the page sees where the request ended', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+    const redirected = new Response('payload of /to', { status: 200 });
+    Object.defineProperty(redirected, 'redirected', { value: true });
+    Object.defineProperty(redirected, 'url', { value: 'http://localhost:3000/to?_rsc=1' });
+    fetchSpy.mockResolvedValueOnce(redirected);
+    const request = new Request('http://localhost:3000/from?_rsc=1', { headers: { rsc: '1' } });
+
+    // A response the worker builds is never `redirected`, and Next.js reads that
+    // flag: no response here means the worker sends the original request itself.
+    expect(await getResponse([handler], request)).toBeUndefined();
+  });
+
+  it('returns a redirected server action as it came: the browser must not send its body again', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+    const redirected = new Response('done', { status: 200 });
+    Object.defineProperty(redirected, 'redirected', { value: true });
+    Object.defineProperty(redirected, 'url', { value: 'http://localhost:3000/to' });
+    fetchSpy.mockResolvedValueOnce(redirected);
+
+    const response = await getResponse(
+      [handler],
+      nextRequest('http://localhost:3000/page', { 'next-action': 'x' }),
+    );
+
+    expect(response?.status).toBe(200);
   });
 
   it('leaves other requests to the next handler', async () => {

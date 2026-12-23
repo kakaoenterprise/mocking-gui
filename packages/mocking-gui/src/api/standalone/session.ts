@@ -309,11 +309,21 @@ export const createSessionStore = (
   const sessions = new Map<string, Session>();
   /** Server renders waiting for a tab's copy to reach a revision, by tab id. */
   const revisionWaiters = new Map<string, Set<{ revision: number; done(): void }>>();
+  /**
+   * The newest revision of a tab a render waited for in vain, by tab id. One
+   * render sends many backend requests: only the first waits, the rest are
+   * answered at once from the copy the server has. Forgotten when the tab sends
+   * its state again.
+   */
+  const missedRevisions = new Map<string, { revision: number; at: number }>();
 
   const dropExpiredTabs = () => {
     const oldest = now() - TAB_SESSION_TTL_MS;
     sessions.forEach((session, id) => {
       if (session.kind === 'tab' && session.touchedAt < oldest) sessions.delete(id);
+    });
+    missedRevisions.forEach((missed, id) => {
+      if (missed.at < oldest) missedRevisions.delete(id);
     });
   };
 
@@ -411,6 +421,7 @@ export const createSessionStore = (
 
     putTab(id, revision, configs) {
       dropExpiredTabs();
+      missedRevisions.delete(id);
       const existing = sessions.get(id);
       if (existing && existing.kind !== 'tab') {
         throw new ControlError(409, 'session_conflict', `"${id}" is not a tab session.`, {
@@ -453,7 +464,7 @@ export const createSessionStore = (
       };
       const ready = () => (current()?.revision ?? -1) >= revision;
 
-      if (!ready()) {
+      if (!ready() && revision > (missedRevisions.get(id)?.revision ?? -1)) {
         await new Promise<void>(resolve => {
           const waiter = {
             revision,
@@ -470,6 +481,7 @@ export const createSessionStore = (
           set.add(waiter);
           revisionWaiters.set(id, set);
         });
+        if (!ready()) missedRevisions.set(id, { revision, at: now() });
       }
 
       const session = current();

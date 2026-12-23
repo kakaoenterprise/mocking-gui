@@ -102,7 +102,9 @@ export const createSession = async (
   options: CreateSessionOptions,
 ): Promise<MockSession> => {
   const origin = options.origin.replace(/\/+$/, '');
-  const endpoint = `/${(options.endpoint ?? '/mogu').replace(/^\/+|\/+$/g, '')}`;
+  const trimmedEndpoint = (options.endpoint ?? '/mogu').replace(/^\/+|\/+$/g, '');
+  // `/` is a mock server mounted at the root of the app.
+  const endpoint = trimmedEndpoint ? `/${trimmedEndpoint}` : '';
   const base = `${origin}${endpoint}${CONTROL_PREFIX}`;
   const send = options.fetch ?? fetch;
 
