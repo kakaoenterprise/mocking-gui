@@ -27,10 +27,16 @@ vi.mock('../utils/browser/workerManager', () => ({
   },
 }));
 
-vi.mock('./useSwaggerHandlerSetup', () => {
-  const ready = { swaggerHandlers: [], isSwaggerReady: true };
-  return { default: () => ready };
-});
+/** Whether the Swagger handlers are ready; a test turns it off to hold the handler setup back. */
+const swaggerState = vi.hoisted(() => ({
+  ready: { swaggerHandlers: [], isSwaggerReady: true },
+  pending: { swaggerHandlers: [], isSwaggerReady: false },
+  isReady: true,
+}));
+
+vi.mock('./useSwaggerHandlerSetup', () => ({
+  default: () => (swaggerState.isReady ? swaggerState.ready : swaggerState.pending),
+}));
 
 const forwardMarker = { kind: 'forward' };
 const createSessionForwardHandlers = vi.fn(() => [forwardMarker]);
@@ -97,6 +103,7 @@ beforeEach(() => {
   createSessionForwardHandlers.mockClear();
   probeSession.mockClear();
   probeAnswer = Promise.resolve(noSession);
+  swaggerState.isReady = true;
 });
 
 afterEach(async () => {
@@ -403,13 +410,11 @@ describe('useSetupMockingGUIWorker — session edge cases', () => {
     const { render, useHandlerStore } = await renderWith();
     await render({ mocks, experimental: { session: { endpoint: '/mogu' } } });
     await act(async () => {
-      useHandlerStore
-        .getState()
-        .updateHandlerConfigs('get./api/users', {
-          active: true,
-          type: 'Manual',
-          variant: 'Success',
-        });
+      useHandlerStore.getState().updateHandlerConfigs('get./api/users', {
+        active: true,
+        type: 'Manual',
+        variant: 'Success',
+      });
     });
     expect(hasCookie('mocking_gui_sync')).toBe(false);
 
@@ -420,6 +425,32 @@ describe('useSetupMockingGUIWorker — session edge cases', () => {
     // server has only the sync cookie to render from.
     expect(hasCookie('mogu_tab')).toBe(false);
     expect(hasCookie('mocking_gui_sync')).toBe(true);
+  });
+
+  it('does not write the sync cookie from a state the handlers were not set up for yet', async () => {
+    swaggerState.isReady = false;
+    const { render, useHandlerStore } = await renderWith();
+    // What a reload finds in the store before the setup ran: the persisted state only.
+    useHandlerStore.setState({
+      handlers: [{ ...mocks![0] }] as never,
+      handlerConfigs: {
+        'get./api/users': { active: true, type: 'Manual', variant: 'Success' },
+      } as never,
+    });
+    await render({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+    // The tab session has not started (it waits for the handlers), so nothing
+    // removed the cookie; take it away to see whether leaving writes one.
+    document.cookie
+      .split('; ')
+      .map(pair => pair.split('=')[0])
+      .filter(name => name.startsWith('mocking_gui_sync'))
+      .forEach(name => {
+        document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+      });
+
+    await render({ mocks });
+
+    expect(hasCookie('mocking_gui_sync')).toBe(false);
   });
 
   it('does not install the handlers again when the page renders again with the same config', async () => {

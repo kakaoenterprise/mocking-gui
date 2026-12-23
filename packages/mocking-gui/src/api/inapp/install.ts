@@ -247,6 +247,7 @@ const createInstallation = (
   setupServer: SetupServerFn,
   initialOptions: InstallMockingServerOptions,
   initialSwagger: SwaggerSources,
+  createdBy: number,
 ): Installation => {
   let options = initialOptions;
   let swagger = initialSwagger;
@@ -299,23 +300,25 @@ const createInstallation = (
   const takeOptions = (next: InstallMockingServerOptions) => {
     const edited = next.mocks !== options.mocks;
     options = next;
-    if (edited) options.sessions?.update?.({ mocks: options.mocks ?? [] });
+    // A call without `mocks` says nothing about the handler file: the store keeps its own.
+    if (edited && options.mocks) options.sessions?.update?.({ mocks: options.mocks });
     return edited;
   };
 
-  let warnedMissingHandler = false;
-  /** The handler a session decided on. One the installation lacks cannot be built: the request goes through. */
-  const decidedHandler = (key: string) => {
-    const handler = byKey.get(key);
-    if (!handler && !warnedMissingHandler) {
-      warnedMissingHandler = true;
-      console.warn(
-        `[MockingGUI Server] A session decided on the handler "${key}", which this installation does not have, ` +
-          'so the request went to the real backend while the session log says it was answered. ' +
-          'Give `createMockServer` and `installMockingServer` the same `mocks`. Shown once per process.',
-      );
-    }
-    return handler;
+  let warnedUnbuilt = false;
+  /**
+   * A session decided on an answer this installation cannot build: it lacks the
+   * handler, or its handler lacks the variant. The request goes through while
+   * the session log says it was answered, so the first such case is reported.
+   */
+  const reportUnbuilt = (key: string) => {
+    if (warnedUnbuilt) return;
+    warnedUnbuilt = true;
+    console.warn(
+      `[MockingGUI Server] A session decided on an answer of the handler "${key}" that this installation cannot build ` +
+        '(it has no such handler or variant), so the request went to the real backend while the session log says it was answered. ' +
+        'Give `createMockServer` and `installMockingServer` the same `mocks`. Shown once per process.',
+    );
   };
 
   let warnedContext = false;
@@ -373,7 +376,13 @@ const createInstallation = (
           { method: request.method, url: request.url, origin: 'server' },
           context.sessionId,
         );
-        const answered = await answerFromDecision(decision, decidedHandler, request, resolution);
+        const answered = await answerFromDecision(
+          decision,
+          key => byKey.get(key),
+          request,
+          resolution,
+        );
+        if (!answered && decision.kind === 'answer') reportUnbuilt(decision.key);
         return answered ?? passthrough();
       }
 
@@ -393,8 +402,8 @@ const createInstallation = (
   server.listen({ onUnhandledRequest: 'bypass' });
   const releaseFetch = keepFetchPatched(pristineFetch);
   let closed = false;
-  /** The newest `installMockingServer` call whose options are in use. */
-  let applied = 0;
+  /** The newest `installMockingServer` call whose options are in use: at first, the one that made this. */
+  let applied = createdBy;
 
   const installation: Installation = {
     reuse(nextOptions, call) {
@@ -470,7 +479,7 @@ export const installMockingServer = async (
   }
 
   const setupServer = options.setupServer ?? loadSetupServer();
-  const installation = createInstallation(setupServer, options, swagger);
+  const installation = createInstallation(setupServer, options, swagger, call);
   getGlobal().__MOCKING_GUI_INSTALLED_SERVER__ = installation;
   return installation;
 };

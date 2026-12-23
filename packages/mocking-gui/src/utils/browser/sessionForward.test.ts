@@ -297,6 +297,37 @@ describe('probeSession edge cases', () => {
     warn.mockRestore();
   });
 
+  it('warns about the time limit when it passes while the answer is still being read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // The headers arrived, the body never ends: reading it fails with the timeout.
+    vi.stubGlobal('fetch', async (_input: RequestInfo | URL, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: () =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    }));
+
+    const answer = await probeSession('http://app.test/mogu', { timeoutMs: 40 });
+
+    expect(answer.mounted).toBe(false);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('did not answer within 40 ms'));
+    warn.mockRestore();
+  });
+
+  it('keeps what the read after a refusal says about the session', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    whoami({ POST: refused, GET: () => Response.json({ id: 'gone', known: false }) });
+
+    expect(await probeSession('http://app.test/mogu')).toEqual({
+      id: 'gone',
+      known: false,
+      mounted: true,
+    });
+    warn.mockRestore();
+  });
+
   it('waits `timeoutMs` in all, not once per request', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {

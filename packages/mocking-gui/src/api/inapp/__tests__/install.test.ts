@@ -348,6 +348,30 @@ describe('installMockingServer — the fetch property around an installation', (
     }
   });
 
+  it('holds the original fetch after such a close even when nothing is assigned', async () => {
+    const original = globalThis.fetch;
+    installed = await installMockingServer({ mocks: [userHandler] });
+    const duringInstall = descriptorOf() as PropertyDescriptor;
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: async () => new Response('stub'),
+    });
+    installed.close();
+    installed = null;
+    Object.defineProperty(globalThis, 'fetch', duringInstall);
+    try {
+      // MSW's fetch is closed: the accessor that came back must not hand it out.
+      expect(globalThis.fetch).toBe(original);
+    } finally {
+      Object.defineProperty(globalThis, 'fetch', {
+        configurable: true,
+        writable: true,
+        value: original,
+      });
+    }
+  });
+
   it('can be installed again after such a close', async () => {
     const original = globalThis.fetch;
     installed = await installMockingServer({ mocks: [userHandler] });
@@ -713,6 +737,144 @@ describe('installMockingServer — installed again', () => {
     }
   });
 
+  describe('calls that overlap', () => {
+    let docs: http.Server;
+    let configUrl = '';
+    let release: () => void = () => {};
+
+    const variantOf = (name: string): HandlerConfigOption => ({
+      ...userHandler,
+      responseVariants: [{ name: 'Error', status: 400, body: { source: 'mock', call: name } }],
+    });
+    const answeredBy = async () =>
+      (await withMockingContext({ cookie: cookieFor('Error') }, fetchUser)).body.call;
+    /** A call that waits for a Swagger document until `release()`. */
+    const slowCall = (name: string) =>
+      installMockingServer({
+        mocks: [variantOf(name)],
+        swagger: [{ name: `Docs ${name}`, configUrl: `${configUrl}?${name}`, serverUrl: BACKEND }],
+      });
+
+    beforeAll(async () => {
+      docs = http.createServer(async (_request, response) => {
+        await new Promise<void>(resolve => {
+          release = resolve;
+        });
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ openapi: '3.0.0', paths: {} }));
+      });
+      await new Promise<void>(resolve => docs.listen(0, '127.0.0.1', resolve));
+      configUrl = `http://127.0.0.1:${(docs.address() as AddressInfo).port}/openapi.json`;
+    });
+
+    afterAll(async () => {
+      await new Promise(resolve => docs.close(resolve));
+    });
+
+    it('keeps the later call when the earlier one was made before anything was installed', async () => {
+      const slow = slowCall('first');
+      await sleep(20);
+
+      // Nothing is installed yet, so this call creates the installation.
+      installed = await installMockingServer({ mocks: [variantOf('second')] });
+      release();
+      await slow;
+
+      expect(await answeredBy()).toBe('second');
+    });
+
+    it('keeps the installation made after a close when a call from before the close finishes', async () => {
+      const first = await installMockingServer({ mocks: [variantOf('before')] });
+      const slow = slowCall('old-slow');
+      await sleep(20);
+      first.close();
+
+      installed = await installMockingServer({ mocks: [variantOf('after')] });
+      release();
+      await slow;
+
+      expect(await answeredBy()).toBe('after');
+    });
+
+    it('keeps the later of two calls that both wait for Swagger documents', async () => {
+      installed = await installMockingServer({ mocks: [userHandler] });
+      const slow = slowCall('first');
+      await sleep(20);
+      const releaseFirst = release;
+
+      const later = slowCall('second');
+      await sleep(20);
+      release();
+      await later;
+      releaseFirst();
+      await slow;
+
+      expect(await answeredBy()).toBe('second');
+    });
+  });
+
+  it('gives the edited handlers to the session store when the call also names new Swagger sources', async () => {
+    const docs = http.createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ openapi: '3.0.0', paths: {} }));
+    });
+    await new Promise<void>(resolve => docs.listen(0, '127.0.0.1', resolve));
+    const configUrl = `http://127.0.0.1:${(docs.address() as AddressInfo).port}/openapi.json`;
+    const sessions = createMockServer({ mocks: [userHandler] });
+    const edited: HandlerConfigOption = { ...userHandler, name: 'Renamed handler' };
+    try {
+      installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+      await installMockingServer({
+        mocks: [edited],
+        sessions,
+        swagger: [{ name: 'Docs', configUrl, serverUrl: BACKEND }],
+      });
+
+      const listed = await sessions.handle(new Request('http://app.test/__mogu/handlers'));
+      expect(JSON.stringify(await listed.json())).toContain('Renamed handler');
+    } finally {
+      await new Promise(resolve => docs.close(resolve));
+    }
+  });
+
+  it('leaves the store’s handlers alone when a later call names no mocks at all', async () => {
+    const sessions = createMockServer({ mocks: [userHandler] });
+    installed = await installMockingServer({ mocks: [userHandler], sessions });
+
+    await installMockingServer({ sessions });
+
+    const listed = await sessions.handle(new Request('http://app.test/__mogu/handlers'));
+    expect(JSON.stringify(await listed.json())).toContain('Get User');
+  });
+
+  it('says once when a session decides on a variant this installation’s handler does not have', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // A store object without `update` (the type allows one) keeps the old file.
+    const store = createMockServer({ mocks: [userHandler], scenarios: [scenarioOf('s', 'Error')] });
+    const sessions = { decide: store.decide, readTab: store.readTab };
+    const created = await store.handle(
+      new Request('http://app.test/__mogu/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ scenario: 's' }),
+      }),
+    );
+    const { id } = (await created.json()) as { id: string };
+    const withoutError: HandlerConfigOption = {
+      ...userHandler,
+      responseVariants: [{ name: 'Success', status: 200, body: { source: 'mock' } }],
+    };
+    installed = await installMockingServer({ mocks: [withoutError], sessions });
+
+    const first = await withMockingContext({ sessionId: id }, fetchUser);
+    await withMockingContext({ sessionId: id }, fetchUser);
+
+    expect(first).toEqual({ status: 200, body: { source: 'real' } });
+    const told = warn.mock.calls.filter(([message]) => String(message).includes('cannot build'));
+    expect(told).toHaveLength(1);
+    warn.mockRestore();
+  });
+
   it('says once when a session decides on a handler this installation does not have', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const other: HandlerConfigOption = {
@@ -743,7 +905,7 @@ describe('installMockingServer — installed again', () => {
     await withMockingContext({ sessionId: id }, fetchUser);
 
     expect(first).toEqual({ status: 200, body: { source: 'real' } });
-    const told = warn.mock.calls.filter(([message]) => String(message).includes('does not have'));
+    const told = warn.mock.calls.filter(([message]) => String(message).includes('cannot build'));
     expect(told).toHaveLength(1);
     warn.mockRestore();
   });

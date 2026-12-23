@@ -47,11 +47,16 @@ type WhoamiAnswer =
 const isAnswered = (answer: WhoamiAnswer): answer is Extract<WhoamiAnswer, { status: 200 }> =>
   'known' in answer;
 
-const readJson = async (response: Response): Promise<Record<string, unknown>> => {
+const readJson = async (
+  response: Response,
+  signal: AbortSignal,
+): Promise<Record<string, unknown>> => {
   try {
     const body: unknown = await response.json();
     return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
-  } catch {
+  } catch (error) {
+    // Not JSON is an answer of its own; the time limit passing mid-read is not.
+    if (signal.aborted) throw error;
     return {};
   }
 };
@@ -73,7 +78,7 @@ const askWhoami = async (
     }),
     { signal },
   );
-  const body = await readJson(response);
+  const body = await readJson(response, signal);
   if (response.status === 200 && typeof body.known === 'boolean') {
     const id = typeof body.id === 'string' ? body.id : null;
     return { status: 200, id, known: id !== null && body.known };
