@@ -3,6 +3,7 @@
 import { PropsWithChildren, useState } from 'react';
 
 import { X } from 'lucide-react';
+import { SessionLockContext } from '@components/common/sessionLockContext';
 import ApiSection from '@components/features/api-section';
 import ScenarioSection from '@components/features/scenario-section';
 import ScenarioDraftBar from '@components/features/scenario-section/ScenarioDraftBar';
@@ -32,7 +33,7 @@ const SessionLock = ({ locked, children }: PropsWithChildren<{ locked: boolean }
     className={locked ? 'contents opacity-60' : 'contents'}
     data-session-locked={locked ? '' : undefined}
   >
-    {children}
+    <SessionLockContext.Provider value={locked}>{children}</SessionLockContext.Provider>
   </fieldset>
 );
 

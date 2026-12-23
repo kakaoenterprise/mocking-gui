@@ -2,11 +2,20 @@ import * as React from 'react';
 
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { SessionLockContext } from '@components/common/sessionLockContext';
 import { ShadowContainerContext } from '@components/common/shadowContext';
 import { panelZIndex } from '@constants/zIndex';
 import { cn } from '@lib/utils';
 
-const Select = SelectPrimitive.Root;
+/**
+ * Locked inside a mock session (`SessionLockContext`): the list opens on
+ * `pointerdown`, which a browser still sends to a button a `fieldset` disabled,
+ * and is drawn outside that fieldset.
+ */
+const Select = ({ disabled, ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) => {
+  const locked = React.useContext(SessionLockContext);
+  return <SelectPrimitive.Root {...props} disabled={locked || disabled} />;
+};
 
 const SelectGroup = SelectPrimitive.Group;
 

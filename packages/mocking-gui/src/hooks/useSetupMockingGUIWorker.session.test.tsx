@@ -326,3 +326,69 @@ describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
     expect(resetHandlers.mock.calls.at(-1)?.some(isTabHeaderHandler)).toBe(false);
   });
 });
+
+describe('useSetupMockingGUIWorker — session edge cases', () => {
+  const renderWith = async () => {
+    vi.resetModules();
+    const { default: useSetupMockingGUIWorker } = await import('./useSetupMockingGUIWorker');
+    const { useHandlerStore } = await import('../store/useHandlerStore');
+    const Boundary = ({ config }: { config: MockingConfig }) => {
+      const state = useSetupMockingGUIWorker(config);
+      ready.push(state.isReady);
+      return null;
+    };
+    root = createRoot(document.createElement('div'));
+    const render = (config: MockingConfig) =>
+      act(async () => {
+        root?.render(<Boundary config={config} />);
+      });
+    return { render, useHandlerStore };
+  };
+
+  it('asks the mock server mounted at the root when the endpoint is the empty string', async () => {
+    await mount({ mocks, experimental: { session: { endpoint: '' } } });
+
+    expect(probeSession).toHaveBeenCalledWith('/');
+    expect(tabSends()[0]?.[0]).toMatch(/^http:\/\/localhost:3000\/__mogu\/tabs\//);
+  });
+
+  it('reads `mogu` as `/mogu`', async () => {
+    await mount({ mocks, experimental: { session: { endpoint: 'mogu' } } });
+
+    expect(probeSession).toHaveBeenCalledWith('/mogu');
+  });
+
+  it('writes the sync cookie again as soon as the endpoint is taken away, not on the next change', async () => {
+    const { render, useHandlerStore } = await renderWith();
+    await render({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+    await act(async () => {
+      useHandlerStore
+        .getState()
+        .updateHandlerConfigs('get./api/users', {
+          active: true,
+          type: 'Manual',
+          variant: 'Success',
+        });
+    });
+    expect(hasCookie('mogu_tab')).toBe(true);
+    expect(hasCookie('mocking_gui_sync')).toBe(false);
+    const active = Object.values(useHandlerStore.getState().handlerConfigs).some(c => c.active);
+    expect(active).toBe(true);
+
+    await render({ mocks });
+
+    expect(hasCookie('mogu_tab')).toBe(false);
+    expect(hasCookie('mocking_gui_sync')).toBe(true);
+  });
+
+  it('does not install the handlers again when the page renders again with the same config', async () => {
+    const { render } = await renderWith();
+    // No `onDemandHandlers`: its default must not be a new array on every render.
+    await render({ mocks });
+    const installed = resetHandlers.mock.calls.length;
+
+    for (let index = 0; index < 5; index += 1) await render({ mocks });
+
+    expect(resetHandlers.mock.calls.length).toBe(installed);
+  });
+});

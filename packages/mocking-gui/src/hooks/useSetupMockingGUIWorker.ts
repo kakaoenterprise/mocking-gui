@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useHandlerStore } from '@store/useHandlerStore';
 import { setSsrSyncEnabled, syncStateToCookie } from '@utils/browser/cookie';
+import { endpointBase } from '@utils/browser/endpoint';
 import { ensureSessionIdentity } from '@utils/browser/session';
 import { createSessionForwardHandlers, probeSession } from '@utils/browser/sessionForward';
 import {
@@ -21,17 +22,24 @@ import type { HandlerConfigOption, MockingConfig } from '@mocking-gui-types/conf
 import type { SessionProbe } from '@utils/browser/sessionForward';
 import type { SetupWorker as Worker } from 'msw/browser';
 
+/** One array for every render: a new one each time would install the handlers again each time. */
+const NO_ON_DEMAND_HANDLERS: NonNullable<MockingConfig['onDemandHandlers']> = [];
+
 const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   const {
     mocks = [],
     swagger = [],
     worker: workerStartOptions = {},
-    onDemandHandlers = [],
+    onDemandHandlers = NO_ON_DEMAND_HANDLERS,
     scenarios: scenarioCodes = [],
     ssrSync = true,
     experimental,
   } = config;
-  const sessionEndpoint = experimental?.session?.endpoint;
+  // Read like `mountMockServer` reads its base path; the root is `/` here, so
+  // "no endpoint" stays the only falsy value.
+  const configuredEndpoint = experimental?.session?.endpoint;
+  const sessionEndpoint =
+    typeof configuredEndpoint === 'string' ? endpointBase(configuredEndpoint) || '/' : undefined;
   const [isWorkerReady, setIsWorkerReady] = useState(false);
   const [isHandlersReady, setIsHandlersReady] = useState(false);
   const handlersReadyRef = useRef(false);
@@ -187,11 +195,23 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     };
   }, [sessionEndpoint]);
 
+  const hadTabSessionRef = useRef(false);
   useEffect(() => {
+    if (tabSessionEndpoint) {
+      hadTabSessionRef.current = true;
+      return;
+    }
     // Known to run on its own panel state without a tab session (no endpoint, or
     // no mock server answered): a tab cookie left behind must not outrank the
     // sync cookie on the server.
-    if (mockSessionId === null && !tabSessionEndpoint) removeTabCookie();
+    if (mockSessionId !== null) return;
+    removeTabCookie();
+    // The tab session removed the sync cookie when it started. Back on the
+    // cookie, write it now: the next server render must not wait for a change.
+    if (!hadTabSessionRef.current) return;
+    hadTabSessionRef.current = false;
+    const { handlerConfigs: configs, handlers } = useHandlerStore.getState();
+    syncStateToCookie(configs, handlers);
   }, [mockSessionId, tabSessionEndpoint]);
 
   useEffect(() => {

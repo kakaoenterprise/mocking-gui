@@ -531,3 +531,77 @@ describe('createTabHeaderHandler', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('tab session edge cases', () => {
+  const rscRequest = (init: RequestInit = {}) =>
+    new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' }, ...init });
+
+  it.each([204, 205, 304])(
+    'hands a %i on without the empty stream the page got with it: the worker cannot build that response',
+    async status => {
+      const module = await loadModules();
+      const handler = module.createTabHeaderHandler();
+      // What a page gets for such a status through its worker: a body that is
+      // there but empty. `new Response(stream, { status: 204 })` throws.
+      const answered = new Response(null, { status, headers: { 'x-from': 'server' } });
+      Object.defineProperty(answered, 'body', { value: new ReadableStream() });
+      fetchSpy.mockResolvedValueOnce(answered);
+
+      const response = await getResponse([handler], rscRequest());
+
+      expect(response?.status).toBe(status);
+      expect(response?.body).toBeNull();
+      expect(response?.headers.get('x-from')).toBe('server');
+    },
+  );
+
+  it('leaves a request that asks not to follow redirects to the worker: its answer cannot be rebuilt', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+
+    // `redirect: 'manual'` ends in an `opaqueredirect` response (status 0), which
+    // no code can construct: answering from here would be a network error.
+    const response = await getResponse([handler], rscRequest({ redirect: 'manual' }));
+
+    expect(response).toBeUndefined();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(['1000000000000000', '9007199254740991', '1e15', '0x38D7EA4C68000'])(
+    'starts from 0 when the stored revision %s is longer than the server reads',
+    async stored => {
+      const { parseTabRef } = await import('../../api/standalone/tabRef');
+      window.sessionStorage.setItem('MOCKING_GUI_TAB_REVISION', stored);
+      const module = await loadModules();
+
+      start(module);
+
+      expect(parseTabRef(cookieValue('mogu_tab'))).toEqual({ id: module.tabId, revision: 0 });
+    },
+  );
+
+  it('reads `mogu` as `/mogu`, like `mountMockServer` reads its base path', async () => {
+    window.history.pushState({}, '', '/shop/items/1');
+    try {
+      const module = await loadModules();
+
+      module.startTabSession({
+        endpoint: 'mogu',
+        readConfigs: () => configs,
+        subscribe: () => () => {},
+      })();
+      const handler = module.createMockServerPassthroughHandler('mogu');
+      await getResponse(
+        [module.createTabHeaderHandler()],
+        new Request('http://localhost:3000/x', { headers: { rsc: '1' } }),
+      );
+
+      expect(beaconSpy.mock.calls[0][0]).toBe(
+        `http://localhost:3000/mogu/__mogu/tabs/${module.tabId}`,
+      );
+      expect((handler.info as { path: unknown }).path).toBe('/mogu/__mogu/*');
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+});

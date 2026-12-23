@@ -68,6 +68,22 @@ describe('MockingGUIPanel inside a session', () => {
     controls.forEach(control => expect(control.matches(':disabled')).toBe(true));
   });
 
+  it('locks the selects themselves: their list opens on pointer down, which a disabled fieldset does not stop', async () => {
+    await render('a1b2c3d4e5f6');
+
+    const selects = container.querySelectorAll('fieldset[data-session-locked] [role="combobox"]');
+    expect(selects.length).toBeGreaterThan(0);
+    selects.forEach(select => expect(select.hasAttribute('data-disabled')).toBe(true));
+  });
+
+  it('leaves the selects open to use outside a session', async () => {
+    await render(null);
+
+    const selects = container.querySelectorAll('fieldset [role="combobox"]');
+    expect(selects.length).toBeGreaterThan(0);
+    selects.forEach(select => expect(select.hasAttribute('data-disabled')).toBe(false));
+  });
+
   it('leaves the panel editable outside a session', async () => {
     await render(null);
 

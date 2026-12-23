@@ -3,9 +3,10 @@ import { bypass, http, HttpHandler, passthrough } from 'msw';
 import { SESSION_STORAGE_KEY } from '@constants/key';
 
 import { clearSyncCookies, getCookie } from './cookie';
+import { endpointBase } from './endpoint';
 import { getSessionId, subscribeSessionId } from './session';
 import { readStorageItem, resolveWebStorage, writeStorageItem } from './webStorage';
-import { formatTabRef, parseTabRef } from '../../api/standalone/tabRef';
+import { formatTabRef, MAX_TAB_REVISION, parseTabRef } from '../../api/standalone/tabRef';
 import { CONTROL_PREFIX, TAB_COOKIE, TAB_HEADER, TABS_PATH } from '../../api/standalone/types';
 
 import type { TabRef } from '../../api/standalone/types';
@@ -42,8 +43,6 @@ export const TAB_RESEND_MS = 5000;
 /** A Next.js request does not wait longer than this for the state sent before it. */
 const TAB_RESEND_TIMEOUT_MS = 1000;
 
-const trimEndpoint = (endpoint: string): string => endpoint.replace(/\/+$/, '');
-
 const tabStorage = () => resolveWebStorage('sessionStorage');
 
 /**
@@ -58,7 +57,12 @@ let countedRevision = 0;
 export const readTabRevision = (): number => {
   const raw = readStorageItem(tabStorage(), SESSION_STORAGE_KEY.MOCKING_GUI_TAB_REVISION);
   const value = Number(raw);
-  const stored = raw !== null && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  // Above what the server reads (`MAX_TAB_REVISION`) is not a revision this code
+  // wrote: a cookie with it would name no tab at all.
+  const stored =
+    raw !== null && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TAB_REVISION
+      ? value
+      : 0;
   if (stored < countedRevision) {
     // The storage was cleared: put the revision back, so a reload continues it
     // even when no change comes first (the tab ID can come back the same way).
@@ -117,7 +121,7 @@ let lastSentAt = 0;
 
 const tabStateUrl = (endpoint: string, id: string): string =>
   new URL(
-    `${trimEndpoint(endpoint)}${TABS_PATH}/${id}`,
+    `${endpointBase(endpoint)}${TABS_PATH}/${id}`,
     globalThis.location?.href ?? 'http://localhost',
   ).href;
 
@@ -210,6 +214,9 @@ const isOwnNextRequest = (request: Request): boolean => {
   return fromNext && !request.headers.has(TAB_HEADER);
 };
 
+/** Statuses whose response cannot carry a body, not even an empty stream (101 never reaches `fetch`). */
+const NULL_BODY_STATUS = new Set([204, 205, 304]);
+
 let streamReachesWorker: boolean | null = null;
 
 /**
@@ -258,7 +265,7 @@ class TabHeaderHandler extends HttpHandler {
  * answer it with a 500 of its own, so the state would never reach the server.
  */
 export const createMockServerPassthroughHandler = (endpoint: string): HttpHandler =>
-  http.all(`${trimEndpoint(endpoint)}${CONTROL_PREFIX}/*`, () => passthrough());
+  http.all(`${endpointBase(endpoint)}${CONTROL_PREFIX}/*`, () => passthrough());
 
 /**
  * Worker handler that adds `x-mogu-tab` to the app's own Next.js requests.
@@ -273,6 +280,9 @@ export const createTabHeaderHandler = (): HttpHandler =>
     // worker sends the original request, and the `mogu_tab` cookie names the tab:
     // right for the tab the user is in, not for one in the background.
     if (!canHandStreamToWorker()) return undefined;
+    // `redirect: 'manual'` ends in an `opaqueredirect` response (status 0), which
+    // the worker cannot build for the page: the request is the worker's to send.
+    if (request.redirect === 'manual') return undefined;
 
     const headers = new Headers(request.headers);
     headers.set(TAB_HEADER, formatTabRef(ref));
@@ -296,6 +306,16 @@ export const createTabHeaderHandler = (): HttpHandler =>
     if (response.redirected && request.method === 'GET') {
       void response.body?.cancel().catch(() => undefined);
       return undefined;
+    }
+    // The page got an empty stream with a status that carries no body (through
+    // its own worker), and the worker cannot build `new Response(stream, { status: 204 })`:
+    // the page's request would end as a network error.
+    if (NULL_BODY_STATUS.has(response.status)) {
+      return new Response(null, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
     }
     return response;
   });

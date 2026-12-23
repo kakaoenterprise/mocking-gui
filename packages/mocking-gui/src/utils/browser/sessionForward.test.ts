@@ -175,13 +175,10 @@ describe('probeSession', () => {
     expect(new Headers(calls[0].headers).get('accept')).toContain('msw/passthrough');
   });
 
-  it('has no id without a session or for a stale one, and tells when the server is not mounted', async () => {
+  it('has no id without a session, and tells when the server is not mounted', async () => {
     const noSession = { id: null, mounted: true };
     const notMounted = { id: null, mounted: false };
     stubFetch(() => Response.json({ id: null, known: false }));
-    expect(await probeSession('http://app.test/mogu')).toEqual(noSession);
-
-    stubFetch(() => Response.json({ id: 'gone', known: false }));
     expect(await probeSession('http://app.test/mogu')).toEqual(noSession);
 
     stubFetch(() => new Response('<html>not found</html>', { status: 404 }));
@@ -218,5 +215,70 @@ describe('probeSession', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain('did not answer within 40 ms');
     warn.mockRestore();
+  });
+});
+
+describe('probeSession edge cases', () => {
+  const whoami = (answers: Record<string, () => Response>) => {
+    const calls: Request[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      calls.push(request);
+      return answers[request.method]();
+    });
+    return calls;
+  };
+  const refused = () => Response.json({ error: 'cross_origin' }, { status: 403 });
+
+  it('keeps the id of a session the server no longer knows, so the page is not answered by the real backend', async () => {
+    stubFetch(() => Response.json({ id: 'gone', known: false }));
+
+    // The server answers such a page's requests with `404 unknown_session`; a
+    // page that dropped the id would send them to the real backend instead.
+    expect(await probeSession('http://app.test/mogu')).toEqual({ id: 'gone', mounted: true });
+  });
+
+  it('asks with a POST: it carries `Origin`, so the answer also tells that the server takes this page’s writes', async () => {
+    const calls = stubFetch(() => Response.json({ id: null, known: false }));
+
+    await probeSession('http://app.test/mogu');
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('POST');
+  });
+
+  it('stays on the sync cookie, with a warning, when the server refuses the page’s origin', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const calls = whoami({
+      POST: refused,
+      GET: () => Response.json({ id: null, known: false }),
+    });
+
+    // A proxy that rewrites `Host`: a GET (no `Origin`) passes, every write is refused.
+    expect(await probeSession('http://app.test/mogu')).toEqual({ id: null, mounted: false });
+    expect(calls.map(call => call.method)).toEqual(['POST', 'GET']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('X-Forwarded-Host'));
+    warn.mockRestore();
+  });
+
+  it('keeps the session of a page whose origin is refused, so its requests show the refusal', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    whoami({ POST: refused, GET: () => Response.json({ id: 'abc', known: true }) });
+
+    expect(await probeSession('http://app.test/mogu')).toEqual({ id: 'abc', mounted: true });
+    warn.mockRestore();
+  });
+
+  it('reads `mogu` as `/mogu` from a nested page, and the empty string as the root', async () => {
+    vi.stubGlobal('location', { href: 'http://app.test/shop/items/1', origin: 'http://app.test' });
+    const calls = stubFetch(() => Response.json({ id: null, known: false }));
+
+    await probeSession('mogu');
+    await probeSession('');
+
+    expect(calls.map(call => call.url)).toEqual([
+      'http://app.test/mogu/__mogu/whoami',
+      'http://app.test/__mogu/whoami',
+    ]);
   });
 });

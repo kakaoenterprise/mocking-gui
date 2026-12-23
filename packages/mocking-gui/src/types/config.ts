@@ -95,7 +95,9 @@ export type MockingConfig = {
   experimental?: {
     /**
      * Lets a mock session answer the requests of this page. `endpoint` is the path
-     * the app serves its mock server at (`mountMockServer`), e.g. `/mogu`.
+     * the app serves its mock server at (`mountMockServer`), e.g. `/mogu`. It is
+     * read like that function's `basePath`: `mogu` and `/mogu/` are `/mogu`, `/`
+     * and the empty string are the root.
      *
      * When the page carries a session (the `mogu_session` cookie or the
      * `x-mogu-session` header), every request a handler matches is answered by
