@@ -54,12 +54,36 @@ export interface InstallMockingServerOptions extends Omit<MockingServerConfig, '
 
 type SetupServerFn = (...handlers: RequestHandler[]) => SetupServer;
 
+type MswNode = { setupServer: SetupServerFn };
+
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
 /**
- * Loads `msw/node` at run time, from the app's own dependencies. This file ships
- * in an entry that browser bundles load too, and `msw/node` has no browser build,
- * so the module graph must not name it: a bundler resolves every import it finds.
+ * `import()` that no bundler sees. A bundler resolves every `import()` it finds
+ * in the module graph, also in the browser bundles that load this entry, and
+ * `msw/node` has no browser build. It resolves from where this package is.
+ *
+ * Built when it is needed and not at module load: this module is evaluated in
+ * the browser too, where a content security policy may forbid `new Function`.
  */
-const loadSetupServer = (): SetupServerFn => {
+const importAtRunTime = (specifier: string): Promise<unknown> =>
+  (new Function('specifier', 'return import(specifier)') as (s: string) => Promise<unknown>)(
+    specifier,
+  );
+
+/**
+ * Loads `msw/node` at run time. This file ships in an entry that browser bundles
+ * load too, and `msw/node` has no browser build, so the module graph must not
+ * name it.
+ *
+ * `require()` from the working directory first: the app's own msw. Node before
+ * 22.12 cannot `require()` a CommonJS build that needs an ES-only package, which
+ * the one of msw 2.12.10 does (until-async 3), so `import()` is tried next.
+ */
+export const loadSetupServer = async (
+  importModule: (specifier: string) => Promise<unknown> = importAtRunTime,
+): Promise<SetupServerFn> => {
   const nodeModule = globalThis.process?.getBuiltinModule?.('node:module');
   if (!nodeModule) {
     throw new Error(
@@ -68,12 +92,18 @@ const loadSetupServer = (): SetupServerFn => {
   }
   const requireFromApp = nodeModule.createRequire(`${process.cwd()}/`);
   try {
-    return (requireFromApp('msw/node') as { setupServer: SetupServerFn }).setupServer;
-  } catch {
-    throw new Error(
-      '[MockingGUI] Could not load "msw/node" from the working directory. ' +
-        'Pass it yourself: installMockingServer({ setupServer }).',
-    );
+    return (requireFromApp('msw/node') as MswNode).setupServer;
+  } catch (requireError) {
+    try {
+      return ((await importModule('msw/node')) as MswNode).setupServer;
+    } catch (importError) {
+      throw new Error(
+        '[MockingGUI] Could not load "msw/node". ' +
+          `require() from the working directory: ${reasonOf(requireError)} ` +
+          `import(): ${reasonOf(importError)} ` +
+          'Pass it yourself: installMockingServer({ setupServer }).',
+      );
+    }
   }
 };
 
@@ -478,7 +508,7 @@ export const installMockingServer = async (
     return running;
   }
 
-  const setupServer = options.setupServer ?? loadSetupServer();
+  const setupServer = options.setupServer ?? (await loadSetupServer());
   const installation = createInstallation(setupServer, options, swagger, call);
   getGlobal().__MOCKING_GUI_INSTALLED_SERVER__ = installation;
   return installation;

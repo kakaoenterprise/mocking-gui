@@ -8,7 +8,7 @@ import { encodeSyncState } from '../../../utils/browser/cookie';
 import { getHandlerKey } from '../../../utils/common/keys';
 import { createMockServer } from '../../standalone';
 import { contextFromHeaders, currentMockingContext, withMockingContext } from '../context';
-import { installMockingServer } from '../install';
+import { installMockingServer, loadSetupServer } from '../install';
 
 import type { HandlerConfigOption } from '../../../types/config';
 import type { HandlerState, Scenario, StoredHandlerVariants } from '../../../types/handler';
@@ -1225,5 +1225,59 @@ describe('installMockingServer — tab sessions (ADR-0018)', () => {
     );
 
     expect(result.body).toEqual({ source: 'mock', variant: 'Error' });
+  });
+});
+
+describe('installMockingServer — loading msw/node', () => {
+  /**
+   * What Node before 22.12 does with an msw whose CommonJS build needs an
+   * ES-only package (msw 2.12 with until-async 3): `require('msw/node')` throws.
+   */
+  const requireCannotLoadMsw = () => {
+    const builtin = process.getBuiltinModule.bind(process);
+    return vi.spyOn(process, 'getBuiltinModule').mockImplementation(((id: string) =>
+      id === 'node:module'
+        ? {
+            createRequire: () => () => {
+              throw Object.assign(new Error('require() of ES Module until-async not supported.'), {
+                code: 'ERR_REQUIRE_ESM',
+              });
+            },
+          }
+        : builtin(id)) as typeof process.getBuiltinModule);
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('loads it with import() when require() cannot load it', async () => {
+    requireCannotLoadMsw();
+    const importModule = vi.fn((specifier: string) => import(specifier));
+
+    const setupServer = await loadSetupServer(importModule);
+
+    expect(importModule).toHaveBeenCalledWith('msw/node');
+    const server = setupServer();
+    expect(typeof server.listen).toBe('function');
+  });
+
+  it('does not import it when require() loads it', async () => {
+    const importModule = vi.fn(() => Promise.reject(new Error('not expected')));
+
+    const setupServer = await loadSetupServer(importModule);
+
+    expect(importModule).not.toHaveBeenCalled();
+    expect(typeof setupServer).toBe('function');
+  });
+
+  it('says what both ways answered when neither can load it', async () => {
+    requireCannotLoadMsw();
+
+    const loading = loadSetupServer(() => Promise.reject(new Error("Cannot find package 'msw'")));
+
+    await expect(loading).rejects.toThrow(
+      /Could not load "msw\/node".*require\(\) of ES Module until-async not supported.*Cannot find package 'msw'.*installMockingServer\(\{ setupServer \}\)/s,
+    );
   });
 });
