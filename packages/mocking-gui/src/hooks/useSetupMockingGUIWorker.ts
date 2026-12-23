@@ -195,24 +195,26 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     };
   }, [sessionEndpoint]);
 
-  const hadTabSessionRef = useRef(false);
   useEffect(() => {
-    if (tabSessionEndpoint) {
-      hadTabSessionRef.current = true;
-      return;
-    }
     // Known to run on its own panel state without a tab session (no endpoint, or
     // no mock server answered): a tab cookie left behind must not outrank the
     // sync cookie on the server.
-    if (mockSessionId !== null) return;
-    removeTabCookie();
-    // The tab session removed the sync cookie when it started. Back on the
-    // cookie, write it now: the next server render must not wait for a change.
-    if (!hadTabSessionRef.current) return;
-    hadTabSessionRef.current = false;
-    const { handlerConfigs: configs, handlers } = useHandlerStore.getState();
-    syncStateToCookie(configs, handlers);
+    if (mockSessionId === null && !tabSessionEndpoint) removeTabCookie();
   }, [mockSessionId, tabSessionEndpoint]);
+
+  useEffect(() => {
+    if (!tabSessionEndpoint) return;
+    return () => {
+      // The page leaves this tab session (the option was taken away or changed).
+      // The session removed the sync cookie when it started, so write it now: no
+      // server render may be left without a state, not even while another
+      // endpoint is being asked. Nothing is written when another tab session
+      // follows at once or the page unmounts: the sync cookie is off then.
+      if (!handlersReadyRef.current) return;
+      const { handlerConfigs: configs, handlers } = useHandlerStore.getState();
+      syncStateToCookie(configs, handlers);
+    };
+  }, [tabSessionEndpoint]);
 
   useEffect(() => {
     // Children render only after the handlers are in place, so the answer of the
@@ -272,6 +274,8 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     isHandlersReady,
     /** Session this page runs inside, or `null`. The panel's own state is not used there. */
     sessionId: mockSessionId ?? null,
+    /** Whether the server knows that session. `false` for one it deleted or lost: its requests get `unknown_session`. */
+    sessionKnown: mockSessionId != null && probe?.known === true,
     error,
   };
 };

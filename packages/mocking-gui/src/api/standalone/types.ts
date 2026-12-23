@@ -111,7 +111,11 @@ export interface MockServer {
    * session. For a dev server that evaluates a handler file again after an edit
    * while the store lives on (on `globalThis`): a session's configs and picks
    * stay, keyed by handler key, and from then on they are matched against the
-   * edited handlers.
+   * edited handlers. A config or pick that names a variant (or a response
+   * function) the edited handler no longer has lets its requests through,
+   * logged as `passthrough`, until the handler has it again.
+   * `installMockingServer` calls this itself when it is given the store as
+   * `sessions` and is called again with other `mocks`.
    */
   update(options: Pick<MockServerOptions, 'mocks' | 'scenarios'>): void;
   /** Ends every pending `wait` call with `ok: false`. */

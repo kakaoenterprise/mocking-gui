@@ -1,5 +1,3 @@
-import { installMocking } from '@/mocks/server';
-
 import ClientMockingDevTools from './Provider';
 
 import './globals.css';
@@ -13,8 +11,12 @@ export default async function RootLayout({
   // file edited after that reaches the browser but not the server render, so
   // the two would answer differently. Installing again here, where the edited
   // module is evaluated, takes the edited handlers in; with nothing edited the
-  // call returns at once.
-  if (process.env.NODE_ENV === 'development') await installMocking();
+  // call returns at once. Imported inside the check, so a production build does
+  // not carry the mock modules because of this line.
+  if (process.env.NODE_ENV === 'development') {
+    const { installMocking } = await import('@/mocks/server');
+    await installMocking();
+  }
 
   return (
     <html lang="en">

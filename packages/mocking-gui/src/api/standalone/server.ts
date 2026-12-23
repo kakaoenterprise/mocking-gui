@@ -65,7 +65,8 @@ export const createMockServer = (options: MockServerOptions): MockServer => {
     const rule = ruleFor(session, entry.key);
     const plan = planAnswer(entry.handler, session.configs[entry.key], rule);
     const answered = plan.kind === 'answer';
-    // A rule always answers, so its `times` is spent exactly when it is used.
+    // A rule is spent only by a request it answers: one whose answer the handler
+    // lost in an edit is let through and leaves `times` as it was.
     if (answered && rule) spendRule(rule);
 
     session.requests += 1;

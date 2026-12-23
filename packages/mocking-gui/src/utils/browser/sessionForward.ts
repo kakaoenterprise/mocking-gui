@@ -27,6 +27,8 @@ export interface SessionProbe {
    * requests with `404 unknown_session`, and so does the page.
    */
   id: string | null;
+  /** Whether the server knows the session `id` names; `false` without one. */
+  known: boolean;
   /**
    * Whether the app's mock server answered, and takes this page's writes. Only
    * then does the server keep tab sessions (ADR-0018); otherwise the page stays
@@ -35,14 +37,31 @@ export interface SessionProbe {
   mounted: boolean;
 }
 
-const NOT_MOUNTED: SessionProbe = { id: null, mounted: false };
+const NOT_MOUNTED: SessionProbe = { id: null, known: false, mounted: false };
 
-/** One `whoami` call. `null` when the answer is not the mock server's. */
+type WhoamiAnswer =
+  | { status: 200; id: string | null; known: boolean }
+  /** Not the mock server's answer. `refused` is its own `403 cross_origin`. */
+  | { status: number; refused: boolean };
+
+const isAnswered = (answer: WhoamiAnswer): answer is Extract<WhoamiAnswer, { status: 200 }> =>
+  'known' in answer;
+
+const readJson = async (response: Response): Promise<Record<string, unknown>> => {
+  try {
+    const body: unknown = await response.json();
+    return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+};
+
+/** One `whoami` call. */
 const askWhoami = async (
   url: string,
   method: 'GET' | 'POST',
-  timeoutMs: number,
-): Promise<{ status: number; id: string | null } | null> => {
+  signal: AbortSignal,
+): Promise<WhoamiAnswer> => {
   // Marked with `bypass`: the page asks before any handler is installed, and
   // an unmarked request would be an unhandled one for the page's own worker
   // (a warning, or a 500 in place of the answer with `onUnhandledRequest: 'error'`).
@@ -52,12 +71,18 @@ const askWhoami = async (
       headers: { accept: 'application/json' },
       cache: 'no-store',
     }),
-    { signal: AbortSignal.timeout(timeoutMs) },
+    { signal },
   );
-  if (!response.ok) return { status: response.status, id: null };
-  const body = (await response.json()) as { id?: unknown; known?: unknown };
-  if (typeof body.known !== 'boolean') return null;
-  return { status: response.status, id: typeof body.id === 'string' ? body.id : null };
+  const body = await readJson(response);
+  if (response.status === 200 && typeof body.known === 'boolean') {
+    const id = typeof body.id === 'string' ? body.id : null;
+    return { status: 200, id, known: id !== null && body.known };
+  }
+  // A 200 of another shape is an app route of its own, not the mock server.
+  return {
+    status: response.status === 200 ? 0 : response.status,
+    refused: response.status === 403 && body.error === 'cross_origin',
+  };
 };
 
 /**
@@ -77,22 +102,23 @@ export const probeSession = async (
   { timeoutMs = PROBE_TIMEOUT_MS }: { timeoutMs?: number } = {},
 ): Promise<SessionProbe> => {
   const url = `${endpointBase(endpoint)}${WHOAMI_PATH}`;
+  // One limit for both calls: the page shows its loading screen meanwhile.
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
-    const asked = await askWhoami(url, 'POST', timeoutMs);
-    if (asked === null) return NOT_MOUNTED;
-    if (asked.status !== 403) {
-      return asked.status === 200 ? { id: asked.id, mounted: true } : NOT_MOUNTED;
-    }
+    const asked = await askWhoami(url, 'POST', signal);
+    if (isAnswered(asked)) return { id: asked.id, known: asked.known, mounted: true };
+    if (asked.status !== 403) return NOT_MOUNTED;
 
-    // Refused as another origin. A page inside a session stays in it, so its
+    // The write was refused. A page inside a session stays in it, so its
     // requests show the refusal rather than being answered from the panel.
-    const read = await askWhoami(url, 'GET', timeoutMs);
-    if (read?.status === 200 && read.id !== null) return { id: read.id, mounted: true };
-    if (read?.status === 200) {
-      console.warn(
-        `[MockingGUI] ${url} refused this page's origin, so server renders follow the sync cookie, not this tab. A proxy that rewrites Host has to pass X-Forwarded-Host.`,
-      );
-    }
+    const read = await askWhoami(url, 'GET', signal);
+    if (!isAnswered(read)) return NOT_MOUNTED;
+    if (read.id !== null) return { id: read.id, known: read.known, mounted: true };
+    console.warn(
+      asked.refused
+        ? `[MockingGUI] ${url} refused this page's origin, so server renders follow the sync cookie, not this tab. A proxy that rewrites Host has to pass X-Forwarded-Host.`
+        : `[MockingGUI] ${url} answered a POST with 403, so server renders follow the sync cookie, not this tab. The tab's state is sent there with a POST.`,
+    );
     return NOT_MOUNTED;
   } catch (error) {
     if (isTimeout(error)) {

@@ -6,6 +6,20 @@ import type { HandlerEntry, HandlerMatcher } from './matcher';
 import type { NewRule, RuleAnswer } from './session';
 import type { InlineResponse } from './types';
 
+/**
+ * How deep an inline JSON body may nest. `JSON.parse` reads far deeper than
+ * `structuredClone` and `JSON.stringify` can follow, so a deeper body would be
+ * accepted here and overflow the stack later, where the session is copied or
+ * its answer written. Real payloads stay well below this.
+ */
+const MAX_BODY_DEPTH = 100;
+
+const isNestedDeeperThan = (value: unknown, limit: number): boolean => {
+  if (typeof value !== 'object' || value === null) return false;
+  if (limit === 0) return true;
+  return Object.values(value).some(child => isNestedDeeperThan(child, limit - 1));
+};
+
 const ANSWER_FIELDS = ['variant', 'auto', 'response', 'fail'] as const;
 const PICK_FIELDS: readonly string[] = ['handler', ...ANSWER_FIELDS, 'delay', 'times'];
 const RESPONSE_FIELDS: readonly string[] = ['status', 'headers', 'body', 'text'];
@@ -62,6 +76,9 @@ const parseInlineResponse = (value: unknown): InlineResponse => {
   }
   if (text !== undefined && typeof text !== 'string') {
     throw invalid('"response.text" must be a string.');
+  }
+  if (isNestedDeeperThan(body, MAX_BODY_DEPTH)) {
+    throw invalid(`"response.body" is nested deeper than ${MAX_BODY_DEPTH} levels.`);
   }
 
   let parsedHeaders: Record<string, string> | undefined;

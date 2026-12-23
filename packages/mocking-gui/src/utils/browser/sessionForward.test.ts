@@ -161,7 +161,11 @@ describe('probeSession', () => {
   it('returns the id of a known session', async () => {
     const calls = stubFetch(() => Response.json({ id: 'abc', known: true }));
 
-    expect(await probeSession('http://app.test/mogu/')).toEqual({ id: 'abc', mounted: true });
+    expect(await probeSession('http://app.test/mogu/')).toEqual({
+      id: 'abc',
+      known: true,
+      mounted: true,
+    });
     expect(calls[0].url).toBe('http://app.test/mogu/__mogu/whoami');
   });
 
@@ -176,8 +180,8 @@ describe('probeSession', () => {
   });
 
   it('has no id without a session, and tells when the server is not mounted', async () => {
-    const noSession = { id: null, mounted: true };
-    const notMounted = { id: null, mounted: false };
+    const noSession = { id: null, known: false, mounted: true };
+    const notMounted = { id: null, known: false, mounted: false };
     stubFetch(() => Response.json({ id: null, known: false }));
     expect(await probeSession('http://app.test/mogu')).toEqual(noSession);
 
@@ -208,6 +212,7 @@ describe('probeSession', () => {
     const startedAt = performance.now();
     expect(await probeSession('http://app.test/mogu', { timeoutMs: 40 })).toEqual({
       id: null,
+      known: false,
       mounted: false,
     });
 
@@ -235,7 +240,11 @@ describe('probeSession edge cases', () => {
 
     // The server answers such a page's requests with `404 unknown_session`; a
     // page that dropped the id would send them to the real backend instead.
-    expect(await probeSession('http://app.test/mogu')).toEqual({ id: 'gone', mounted: true });
+    expect(await probeSession('http://app.test/mogu')).toEqual({
+      id: 'gone',
+      known: false,
+      mounted: true,
+    });
   });
 
   it('asks with a POST: it carries `Origin`, so the answer also tells that the server takes this page’s writes', async () => {
@@ -255,9 +264,56 @@ describe('probeSession edge cases', () => {
     });
 
     // A proxy that rewrites `Host`: a GET (no `Origin`) passes, every write is refused.
-    expect(await probeSession('http://app.test/mogu')).toEqual({ id: null, mounted: false });
+    expect(await probeSession('http://app.test/mogu')).toEqual({
+      id: null,
+      known: false,
+      mounted: false,
+    });
     expect(calls.map(call => call.method)).toEqual(['POST', 'GET']);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('X-Forwarded-Host'));
+    warn.mockRestore();
+  });
+
+  it('does not blame a proxy for a 403 that is not the mock server’s own refusal', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // The app's own middleware refuses the POST (auth, CSRF): still not usable, but not a Host problem.
+    whoami({
+      POST: () => new Response('Forbidden', { status: 403 }),
+      GET: () => Response.json({ id: null, known: false }),
+    });
+
+    expect((await probeSession('http://app.test/mogu')).mounted).toBe(false);
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('X-Forwarded-Host'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('403'));
+    warn.mockRestore();
+  });
+
+  it('says nothing when the read after a refusal finds no mock server either', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    whoami({ POST: refused, GET: () => new Response('not found', { status: 404 }) });
+
+    expect((await probeSession('http://app.test/mogu')).mounted).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('waits `timeoutMs` in all, not once per request', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Request(input).method === 'POST') {
+        return new Promise(resolve => setTimeout(() => resolve(refused()), 150));
+      }
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
+    });
+
+    const startedAt = performance.now();
+    const answer = await probeSession('http://app.test/mogu', { timeoutMs: 200 });
+
+    // The POST took 150 ms of the 200: the GET gets what is left, not 200 more.
+    expect(answer.mounted).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(300);
     warn.mockRestore();
   });
 
@@ -265,7 +321,11 @@ describe('probeSession edge cases', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     whoami({ POST: refused, GET: () => Response.json({ id: 'abc', known: true }) });
 
-    expect(await probeSession('http://app.test/mogu')).toEqual({ id: 'abc', mounted: true });
+    expect(await probeSession('http://app.test/mogu')).toEqual({
+      id: 'abc',
+      known: true,
+      mounted: true,
+    });
     warn.mockRestore();
   });
 

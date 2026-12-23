@@ -175,7 +175,7 @@ const mockServer = createMockServer({
 
 A handler matches a request by its whole url, host included, the same way MSW matches it when the answer is built. A path-only handler url (`/api/users`) matches on the request's own origin. When two handlers share a method and url (another name for a path parameter is still the same url), the later one replaces the earlier one, as in the panel, so a session, the panel and the server render all answer with the same handler. A request that is not http(s) (`data:`, `blob:`) or whose path cannot be decoded is never matched.
 
-`mockServer.update({ mocks, scenarios })` replaces the handlers, and the scenarios when given, and keeps every session. It is for a dev server that evaluates a handler file again while the store lives on; see [Editing handlers while `next dev` runs](#editing-handlers-while-next-dev-runs).
+`mockServer.update({ mocks, scenarios })` replaces the handlers, and the scenarios when given, and keeps every session. It is for a dev server that evaluates a handler file again while the store lives on. `installMockingServer` calls it itself when the store is its `sessions` and it is called again with another `mocks` array, so an app seldom has to; see [Editing handlers while `next dev` runs](#editing-handlers-while-next-dev-runs). A pick or a stored config that names a variant the edited handler no longer has lets its requests through (logged as `passthrough`, the pick's `times` untouched) until the handler has that variant again.
 
 **Control API.** Plain HTTP under `<basePath>/__mogu`, so a test runner, a script and an agent all drive a session the same way.
 
@@ -235,8 +235,9 @@ export async function register() {
 - On a Node server you run yourself (Express, a custom server), wrap the request handling instead and leave `context` out: `withMockingContext(contextFromHeaders(req.headers), () => handle(req, res))`.
 - Swagger sources are read when the server starts. The start waits at most 5 s for them; a document that answers later is taken in when it arrives. A source that failed is read again by a backend request 10 s after the failure, then after twice as long each time, up to 5 minutes, and the failure is logged once per source.
 - `msw/node` is loaded from the dependencies of the working directory. Pass `setupServer` yourself when `msw` is installed somewhere else.
-- Calling `installMockingServer` again replaces the handlers and the other options of the running installation. With the same Swagger sources the documents are not read again, and with the same `mocks` array nothing is rebuilt, so the call can be made on every render.
-- Outside production the installation keeps its `fetch` in place when the `fetch` from before it is assigned again. Next.js does that on every server-side hot reload in `next dev`, which would otherwise turn server-side mocking off after the first edited file. A wrapper put around `fetch` later is kept.
+- Calling `installMockingServer` again replaces the handlers and the other options of the running installation. With the same Swagger sources the documents are not read again, and with the same `mocks` array nothing is rebuilt, so the call can be made on every render. Edited handlers are recognised by a new `mocks` array (what a re-evaluated module gives); an array changed in place is not taken in. When calls overlap, the options of the one made last are kept, also when an earlier one finishes later.
+- A new `mocks` array is given to the `sessions` store in the same step (`mockServer.update`), so the store never decides from another handler file than the interceptor builds from. If the two are given different handlers anyway and a session decides on one the installation lacks, the request goes to the real backend and the first such case is logged with `console.warn`.
+- Outside production the installation keeps its `fetch` in place when the `fetch` from before it is assigned again. Next.js does that on every server-side hot reload in `next dev`, which would otherwise turn server-side mocking off after the first edited file. A wrapper put around `fetch` later is kept. This holds only when the first installation happens at server start (`instrumentation.ts`), before anything wraps `fetch`: an installation made first from a layout sees an already wrapped `fetch` and cannot tell when the original is put back.
 - Another MSW server in the same process shares MSW's interceptor with the installation. Install first, and do not close a server that was listening before the installation: closing it removes the installation's listener too, and only a restart brings it back.
 - A request the real backend redirects is followed by Node, not sent again through the interceptor, so a redirect to a mocked url is answered by the real backend.
 - Node.js only (22.3 or later). Edge runtimes are not supported.
@@ -247,21 +248,25 @@ export async function register() {
 
 ```tsx
 // app/layout.tsx
-import { installMocking } from '@/mocks/server'; // the function instrumentation.ts calls
-
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  if (process.env.NODE_ENV === 'development') await installMocking();
+  if (process.env.NODE_ENV === 'development') {
+    // The function instrumentation.ts calls. Imported here, so a production
+    // build does not carry the mock modules because of this line.
+    const { installMocking } = await import('@/mocks/server');
+    await installMocking();
+  }
   return (/* … */);
 }
 ```
 
 ```typescript
-// mocks/server.ts — the store lives on `globalThis`; the module is evaluated again after an edit
+// mocks/server.ts: the store lives on `globalThis`, so it survives the re-evaluation
 export const mockServer = (globalThis.__MOCK_SERVER__ ??= createMockServer({ mocks }));
-mockServer.update({ mocks });
+export const installMocking = () =>
+  installMockingServer({ mocks, sessions: mockServer /* , context */ });
 ```
 
-With nothing edited both calls return at once. Sessions and tab copies are kept across an edit.
+With nothing edited the call returns at once. With an edited file it gives the new handlers to the interceptor and to the `sessions` store together. Sessions and tab copies are kept across an edit. The store takes the edit in with the next page render: a session created through the control API between the edit and that render still sees the handlers from before.
 
 #### Sessions inside the app
 
@@ -316,12 +321,12 @@ const { entries } = await session.log(); // what the session answered, server an
 await session.close();
 ```
 
-| What                          | How                                                                                                                                                                                                                                                                                   |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Attach a browser              | `createSession(context, …)` writes the `mogu_session` cookie (Playwright `addCookies`, WebdriverIO `setCookies`)                                                                                                                                                                      |
-| One session per tab           | `createSession(null, …)`, then send `session.header` yourself, e.g. `page.setExtraHTTPHeaders`                                                                                                                                                                                        |
-| No browser automation library | Call the control API directly: `POST /mogu/__mogu/sessions`, `POST …/sessions/:id/picks`, `GET …/log`                                                                                                                                                                                 |
-| Unknown or deleted session    | A request one of `mocks` matches is answered with `404 unknown_session`, not by the real backend, so a stale id cannot pass a test by accident. In the browser too, also in a page loaded after the session was deleted: its panel stays locked until the cookie or header is removed |
+| What                          | How                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Attach a browser              | `createSession(context, …)` writes the `mogu_session` cookie (Playwright `addCookies`, WebdriverIO `setCookies`)                                                                                                                                                                                                                                      |
+| One session per tab           | `createSession(null, …)`, then send `session.header` yourself, e.g. `page.setExtraHTTPHeaders`                                                                                                                                                                                                                                                        |
+| No browser automation library | Call the control API directly: `POST /mogu/__mogu/sessions`, `POST …/sessions/:id/picks`, `GET …/log`                                                                                                                                                                                                                                                 |
+| Unknown or deleted session    | A request one of `mocks` matches is answered with `404 unknown_session`, not by the real backend, so a stale id cannot pass a test by accident. In the browser too, also in a page loaded after the session was deleted: its panel says so and stays locked until the cookie or header is removed and the page reloaded (the page asks once per load) |
 
 The mounted route answers browser calls from the app's own origin only. A page on another origin (another website open in the same browser, or another port of the same machine) gets `403 cross_origin`; callers that send neither `Origin` nor `Sec-Fetch-Site`, such as a test runner or server code, are not affected. Behind proxies the origin is compared with `Host` and with every host in `X-Forwarded-Host`. The routes also answer with a trailing slash, for an app that redirects every path to that form (`trailingSlash: true`).
 
@@ -357,7 +362,7 @@ Limits:
 - If the page's own code clears `sessionStorage`, the tab keeps its id and revision, and the server's copy keeps following the panel. The id is not stored again, so a reload after that usually starts a new tab session.
 - With the tab session on, the app's Next.js requests appear in the MSW console as answered by a handler (`[MSW] GET …?_rsc=…`), because the worker sends them again with the header. Start the worker with `quiet: true` to hide them.
 - With the tab session on, the worker's `onUnhandledRequest` still sees every request no handler matches. The page's own calls to `<endpoint>/__mogu/…` are let through and not reported.
-- Cookies are shared by every port of a host. Two apps on `localhost` that both use the library take turns with `mogu_tab` and `mocking_gui_sync`: each rewrites its own cookie on its next load, focus, show or change.
+- Cookies are shared by every port of a host. Two apps on `localhost` that both use the library take turns with `mogu_tab` and `mocking_gui_sync`: each rewrites its own cookie on its next load, focus, show or change. A `mogu_session` cookie set for one of them reaches the other too, which does not know that session: its pages get `unknown_session` and a locked panel that says so.
 - The first document request of a new tab, a restored session or a reopened tab carries the id of the tab the user saw last, so that first render uses that tab's state.
 - A reload clicked in an inactive window may reach the server before the window's focus rewrote the cookie.
 - Code that changes the panel state and calls `location.reload()` in the same task can render the previous state in Chromium. A reload the user starts after a change is not affected.

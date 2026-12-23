@@ -20,12 +20,18 @@ import type { Root } from 'react-dom/client';
 let root: Root | null = null;
 let container: HTMLDivElement;
 
-const render = async (sessionId?: string | null) => {
+const render = async (sessionId?: string | null, sessionKnown?: boolean) => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<MockingGUIPanel onClosePanel={() => undefined} sessionId={sessionId} />);
+    root?.render(
+      <MockingGUIPanel
+        onClosePanel={() => undefined}
+        sessionId={sessionId}
+        sessionKnown={sessionKnown}
+      />,
+    );
   });
 };
 
@@ -82,6 +88,20 @@ describe('MockingGUIPanel inside a session', () => {
     const selects = container.querySelectorAll('fieldset [role="combobox"]');
     expect(selects.length).toBeGreaterThan(0);
     selects.forEach(select => expect(select.hasAttribute('data-disabled')).toBe(false));
+  });
+
+  it('says so when the server does not know the session, and how to leave it', async () => {
+    await render('a1b2c3d4e5f6', false);
+
+    const notice = container.querySelector('[role="status"]')?.textContent ?? '';
+    expect(notice).toContain('a1b2c3d4e5f6');
+    expect(notice).toContain('does not know');
+    expect(notice).toContain('unknown_session');
+    expect(notice).toContain('mogu_session');
+    expect(notice).toContain('reload');
+    expect(notice).not.toContain('come from that session');
+    // Still locked: the tab's own state answers nothing here either.
+    expect(container.querySelector('fieldset[data-session-locked]')).not.toBeNull();
   });
 
   it('leaves the panel editable outside a session', async () => {

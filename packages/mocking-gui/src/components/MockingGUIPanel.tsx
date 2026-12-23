@@ -21,6 +21,8 @@ type MockingGUIPanelProps = {
   onClosePanel: () => void;
   /** Session this page runs inside. Its requests are answered by the session, not by this panel. */
   sessionId?: string | null;
+  /** `false` when the server does not know that session (deleted, or lost in a restart). */
+  sessionKnown?: boolean;
 };
 
 /**
@@ -37,7 +39,11 @@ const SessionLock = ({ locked, children }: PropsWithChildren<{ locked: boolean }
   </fieldset>
 );
 
-const MockingGUIPanel = ({ onClosePanel, sessionId = null }: MockingGUIPanelProps) => {
+const MockingGUIPanel = ({
+  onClosePanel,
+  sessionId = null,
+  sessionKnown = true,
+}: MockingGUIPanelProps) => {
   const isLocked = sessionId !== null;
   const [activeTab, setActiveTab] = useState<string>(PanelTab.API);
   const panelSize = usePanelStore(state => state.panelSize);
@@ -84,8 +90,20 @@ const MockingGUIPanel = ({ onClosePanel, sessionId = null }: MockingGUIPanelProp
             role="status"
             className="mx-6 mb-2 shrink-0 rounded-md border bg-muted px-3 py-2 text-xs text-muted-foreground"
           >
-            This page runs inside mock session <code>{sessionId}</code>. Its responses come from
-            that session, so the handler state shown here is not in use and cannot be edited.
+            {sessionKnown ? (
+              <>
+                This page runs inside mock session <code>{sessionId}</code>. Its responses come from
+                that session, so the handler state shown here is not in use and cannot be edited.
+              </>
+            ) : (
+              <>
+                This page carries mock session <code>{sessionId}</code>, which the server does not
+                know (it was deleted, or the server restarted). Requests a handler matches get{' '}
+                <code>404 unknown_session</code>, and the handler state shown here is not in use.
+                Remove the <code>mogu_session</code> cookie or the <code>x-mogu-session</code>{' '}
+                header and reload to use this panel.
+              </>
+            )}
           </p>
         )}
         <CardContent className="flex-1 overflow-auto">

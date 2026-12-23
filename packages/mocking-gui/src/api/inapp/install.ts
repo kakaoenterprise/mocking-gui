@@ -38,8 +38,13 @@ export interface InstallMockingServerOptions extends Omit<MockingServerConfig, '
    * the session decides, and the answer is built here from `mocks`. A request
    * that names a tab (ADR-0018) is answered from the server's copy of that tab's
    * panel state, the way the tab's own worker answers it.
+   *
+   * When a later call brings other `mocks` (an edited handler file), the store
+   * is given them too (`MockServer.update`), in the same step as the
+   * interceptor: one side deciding from the new file while the other builds
+   * from the old one would log an answer nobody gave.
    */
-  sessions?: Pick<MockServer, 'decide' | 'readTab'>;
+  sessions?: Pick<MockServer, 'decide' | 'readTab'> & Partial<Pick<MockServer, 'update'>>;
   /**
    * `setupServer` from `msw/node`. By default it is loaded from the dependencies
    * of the working directory; pass it when `msw` is installed somewhere else.
@@ -82,14 +87,19 @@ interface Installation extends InstalledMockingServer {
    * Takes new options when their Swagger sources are the ones already loaded,
    * so the documents are not read again; `false` when they differ.
    */
-  reuse(options: InstallMockingServerOptions): boolean;
-  update(options: InstallMockingServerOptions, swagger: SwaggerSources): void;
+  reuse(options: InstallMockingServerOptions, call: number): boolean;
+  /** Not applied when a call made after `call` was applied already: the latest call wins, not the slowest. */
+  update(options: InstallMockingServerOptions, swagger: SwaggerSources, call: number): void;
   /** Takes in a Swagger source that loaded after the installation, if `swagger` is still the current one. */
   refresh(swagger: SwaggerSources): void;
 }
 
 const getGlobal = () =>
-  globalThis as unknown as { __MOCKING_GUI_INSTALLED_SERVER__?: Installation };
+  globalThis as unknown as {
+    __MOCKING_GUI_INSTALLED_SERVER__?: Installation;
+    /** Counts `installMockingServer` calls, across the bundles a framework splits the server into. */
+    __MOCKING_GUI_INSTALL_CALLS__?: number;
+  };
 
 /** Converted handlers are reused while the panel state stays the same. */
 const HANDLER_CACHE_LIMIT = 32;
@@ -122,25 +132,35 @@ const keepFetchPatched = (pristine: typeof fetch): (() => void) => {
   if (
     globalThis.process?.env?.NODE_ENV === 'production' ||
     !descriptor?.configurable ||
+    // Somebody else's accessor: theirs to keep, and to put back.
+    !('value' in descriptor) ||
     patched === pristine
   ) {
     return () => {};
   }
 
   let current = patched;
+  let released = false;
   const get = () => current;
   Object.defineProperty(globalThis, 'fetch', {
     configurable: true,
     enumerable: descriptor.enumerable,
     get,
     set(next: typeof fetch) {
-      current = next === pristine ? patched : next;
+      current = !released && next === pristine ? patched : next;
     },
   });
 
   return () => {
-    // Left alone when something else redefined the property meanwhile.
-    if (Object.getOwnPropertyDescriptor(globalThis, 'fetch')?.get !== get) return;
+    released = true;
+    if (Object.getOwnPropertyDescriptor(globalThis, 'fetch')?.get !== get) {
+      // Something else redefined the property meanwhile and may put this
+      // accessor back later (a test runner's stub does). From here on it only
+      // holds a value: the `fetch` from before the installation, not MSW's,
+      // which is closed and would refuse the next installation.
+      if (current === patched) current = pristine;
+      return;
+    }
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
       enumerable: descriptor.enumerable,
@@ -272,6 +292,32 @@ const createInstallation = (
     defaults = null;
   };
 
+  /**
+   * Takes the options of a later call. Other `mocks` are an edited handler
+   * file: the session store gets them in the same step as the interceptor.
+   */
+  const takeOptions = (next: InstallMockingServerOptions) => {
+    const edited = next.mocks !== options.mocks;
+    options = next;
+    if (edited) options.sessions?.update?.({ mocks: options.mocks ?? [] });
+    return edited;
+  };
+
+  let warnedMissingHandler = false;
+  /** The handler a session decided on. One the installation lacks cannot be built: the request goes through. */
+  const decidedHandler = (key: string) => {
+    const handler = byKey.get(key);
+    if (!handler && !warnedMissingHandler) {
+      warnedMissingHandler = true;
+      console.warn(
+        `[MockingGUI Server] A session decided on the handler "${key}", which this installation does not have, ` +
+          'so the request went to the real backend while the session log says it was answered. ' +
+          'Give `createMockServer` and `installMockingServer` the same `mocks`. Shown once per process.',
+      );
+    }
+    return handler;
+  };
+
   let warnedContext = false;
 
   /**
@@ -327,12 +373,7 @@ const createInstallation = (
           { method: request.method, url: request.url, origin: 'server' },
           context.sessionId,
         );
-        const answered = await answerFromDecision(
-          decision,
-          key => byKey.get(key),
-          request,
-          resolution,
-        );
+        const answered = await answerFromDecision(decision, decidedHandler, request, resolution);
         return answered ?? passthrough();
       }
 
@@ -352,18 +393,22 @@ const createInstallation = (
   server.listen({ onUnhandledRequest: 'bypass' });
   const releaseFetch = keepFetchPatched(pristineFetch);
   let closed = false;
+  /** The newest `installMockingServer` call whose options are in use. */
+  let applied = 0;
 
   const installation: Installation = {
-    reuse(nextOptions) {
+    reuse(nextOptions, call) {
       if (swaggerKeyOf(nextOptions) !== swaggerKeyOf(options)) return false;
+      applied = call;
       // The same array is the same handler file evaluation: nothing to convert again.
-      const edited = nextOptions.mocks !== options.mocks;
-      options = nextOptions;
-      if (edited) useHandlers(mergeHandlers(options, swagger.handlers()));
+      if (takeOptions(nextOptions)) useHandlers(mergeHandlers(options, swagger.handlers()));
       return true;
     },
-    update(nextOptions, nextSwagger) {
-      options = nextOptions;
+    update(nextOptions, nextSwagger, call) {
+      // This call waited for its Swagger documents while a later one was applied.
+      if (call < applied) return;
+      applied = call;
+      takeOptions(nextOptions);
       swagger = nextSwagger;
       useHandlers(mergeHandlers(options, swagger.handlers()));
     },
@@ -405,8 +450,11 @@ export const installMockingServer = async (
   // Called again with the same Swagger sources (a dev server after an edited
   // handler file, or once per render to pick such edits up): the documents that
   // are loaded stay, and only the handlers are taken in.
-  const installed = getGlobal().__MOCKING_GUI_INSTALLED_SERVER__;
-  if (installed?.reuse(options)) return installed;
+  const global = getGlobal();
+  const call = (global.__MOCKING_GUI_INSTALL_CALLS__ =
+    (global.__MOCKING_GUI_INSTALL_CALLS__ ?? 0) + 1);
+  const installed = global.__MOCKING_GUI_INSTALLED_SERVER__;
+  if (installed?.reuse(options, call)) return installed;
 
   const swagger: SwaggerSources = await loadSwaggerSources(options.swagger ?? [], {
     onChange: () => getGlobal().__MOCKING_GUI_INSTALLED_SERVER__?.refresh(swagger),
@@ -417,7 +465,7 @@ export const installMockingServer = async (
 
   const running = getGlobal().__MOCKING_GUI_INSTALLED_SERVER__;
   if (running) {
-    running.update(options, swagger);
+    running.update(options, swagger, call);
     return running;
   }
 

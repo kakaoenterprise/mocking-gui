@@ -43,17 +43,35 @@ const unmocked = (reason: UnmockedReason): Plan => ({ kind: 'unmocked', reason }
 
 const withDelay = (delay: Delay | undefined) => (delay !== undefined ? { delay } : {});
 
+/** Whether the handler, as it is now, still has what an answer names. */
+const canBuild = (handler: EngineHandler, answer: DecidedAnswer): boolean => {
+  if (answer.kind === 'variant') {
+    return (handler.responseVariants ?? []).some(
+      candidate => getVariantKey(candidate) === answer.variant,
+    );
+  }
+  if (answer.kind === 'auto') return Boolean(handler.respond || handler.responseVariantsFn);
+  return true;
+};
+
 /**
  * Settles which answer one request gets: the rule's answer and delay if a rule
  * applies (the stored delay does not), otherwise the session's stored config. A
- * handler that is off, has no usable variant or is a Swagger config gets no answer.
+ * handler that is off, has no usable variant or is a Swagger config gets no
+ * answer, and neither does a rule whose answer the handler no longer has.
  */
 export const planAnswer = (
   handler: EngineHandler,
   stored: StoredHandlerVariants | undefined,
   rule: Rule | null,
 ): Plan => {
-  if (rule) return { kind: 'answer', answer: rule.answer, ...withDelay(rule.delay) };
+  if (rule) {
+    // Checked when the pick was made, but the handler may have been edited since
+    // (`MockServer.update`). An answer nothing can build is no answer: the side
+    // that holds the request would let it through while the log said "rule".
+    if (!canBuild(handler, rule.answer)) return unmocked('variant_missing');
+    return { kind: 'answer', answer: rule.answer, ...withDelay(rule.delay) };
+  }
 
   if (!stored?.active) return unmocked('inactive');
   if (stored.type === HandlerType.SWAGGER) return unmocked('swagger_unsupported');

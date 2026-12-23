@@ -120,8 +120,10 @@ export interface SessionStore {
  */
 export const TAB_SESSION_TTL_MS = 30 * 60 * 1000;
 
-/** Oldest log entries are dropped past this size; `seq` keeps counting. */
-/** Entries the log keeps, and requests of one handler a `wait` can count. */
+/**
+ * Entries the log keeps, and requests of one handler a `wait` can count. The
+ * oldest entries are dropped past this size; `seq` keeps counting.
+ */
 export const LOG_LIMIT = 5000;
 
 /** The longest delay a timer holds (`setTimeout` takes a 32-bit number of ms). */

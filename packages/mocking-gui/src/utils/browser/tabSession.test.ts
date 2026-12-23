@@ -543,7 +543,11 @@ describe('tab session edge cases', () => {
       const handler = module.createTabHeaderHandler();
       // What a page gets for such a status through its worker: a body that is
       // there but empty. `new Response(stream, { status: 204 })` throws.
-      const answered = new Response(null, { status, headers: { 'x-from': 'server' } });
+      const answered = new Response(null, {
+        status,
+        statusText: 'As Sent',
+        headers: { 'x-from': 'server' },
+      });
       Object.defineProperty(answered, 'body', { value: new ReadableStream() });
       fetchSpy.mockResolvedValueOnce(answered);
 
@@ -551,9 +555,29 @@ describe('tab session edge cases', () => {
 
       expect(response?.status).toBe(status);
       expect(response?.body).toBeNull();
+      expect(response?.statusText).toBe('As Sent');
       expect(response?.headers.get('x-from')).toBe('server');
     },
   );
+
+  it('still tags a request that asks for an error on a redirect: it fails or succeeds like the original', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+
+    await getResponse([handler], rscRequest({ redirect: 'error' }));
+
+    expect(sentRequests()[0].headers.get('x-mogu-tab')).toBe(`${module.tabId}.0`);
+  });
+
+  it('keeps the largest revision the server reads', async () => {
+    const { MAX_TAB_REVISION, parseTabRef } = await import('../../api/standalone/tabRef');
+    window.sessionStorage.setItem('MOCKING_GUI_TAB_REVISION', String(MAX_TAB_REVISION));
+    const module = await loadModules();
+
+    start(module);
+
+    expect(parseTabRef(cookieValue('mogu_tab'))?.revision).toBe(MAX_TAB_REVISION);
+  });
 
   it('leaves a request that asks not to follow redirects to the worker: its answer cannot be rebuilt', async () => {
     const module = await loadModules();

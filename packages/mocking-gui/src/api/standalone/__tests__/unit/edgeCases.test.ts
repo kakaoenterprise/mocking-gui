@@ -61,6 +61,9 @@ describe('matching a url no handler can answer', () => {
       'blob:nodedata:1234',
       'about:blank',
       'file:///tmp/x',
+      // Not http, but with an origin of its own: the path alone would match.
+      'ftp://files.example.com/api/users',
+      'ws://app.test/api/users',
     ]) {
       expect(server.decide({ method: 'GET', url }, id)).toEqual({
         kind: 'passthrough',
@@ -221,6 +224,27 @@ describe('picks that could never be built', () => {
     expect(badValue.status).toBe(400);
   });
 
+  it('refuses an inline body nested too deep to be copied or written', async () => {
+    let body: unknown = 'leaf';
+    for (let depth = 0; depth < 150; depth += 1) body = { child: body };
+
+    const response = await pick({ handler: 'products-list', response: { status: 200, body } });
+
+    // Accepted, it fails later where a session is copied or its answer is
+    // written, with a stack overflow the size of which depends on the runtime.
+    expect(response.status).toBe(400);
+    expect((await json(response)).error).toBe('invalid_pick');
+  });
+
+  it('takes an inline body nested as deep as real payloads are', async () => {
+    let body: unknown = 'leaf';
+    for (let depth = 0; depth < 40; depth += 1) body = depth % 2 ? [body] : { child: body };
+
+    const response = await pick({ handler: 'products-list', response: { status: 200, body } });
+
+    expect(response.status).toBe(201);
+  });
+
   it('refuses a delay the timer cannot hold', async () => {
     const response = await pick({ handler: 'products-list', variant: 'ok', delay: 2 ** 31 });
 
@@ -280,6 +304,78 @@ describe('MockServer.update', () => {
     expect(server.decide({ method: 'GET', url: `${BASE}/v1/added` }, id).kind).toBe('answer');
     // What the session had before is still there.
     expect((await answer(server, id, `${BASE}/v1/terms`)).status).toBe(200);
+  });
+
+  describe('a pick made before the handler was edited', () => {
+    const editable: StandaloneHandler = {
+      name: 'Editable',
+      url: `${BASE}/v1/editable`,
+      method: 'get',
+      responseVariants: [
+        { name: 'ok', status: 200, body: {} },
+        { name: 'gone', status: 410, body: {} },
+      ],
+      responseVariantsFn: () => ({ name: 'auto', status: 200 }),
+    };
+    const edited: StandaloneHandler = {
+      name: 'Editable',
+      url: `${BASE}/v1/editable`,
+      method: 'get',
+      responseVariants: [{ name: 'ok', status: 200, body: {} }],
+    };
+    const target = { method: 'GET', url: `${BASE}/v1/editable` };
+
+    const pickThenEdit = async (pick: Record<string, unknown>) => {
+      const server = createServer([editable]);
+      const id = await openSession(server);
+      const picked = await call(server, `/__mogu/sessions/${id}/picks`, {
+        method: 'POST',
+        body: { handler: 'Editable', times: 1, ...pick },
+      });
+      expect(picked.status).toBe(201);
+      server.update({ mocks: [...handlers, edited] });
+      return { server, id };
+    };
+
+    it('lets the request through when the variant it names is gone, and says so in the log', async () => {
+      const { server, id } = await pickThenEdit({ variant: 'gone' });
+
+      const decision = server.decide(target, id);
+      const log = await json<{ entries: { source: string; variant: string | null }[] }>(
+        await call(server, `/__mogu/sessions/${id}/log`),
+      );
+
+      // Nothing can build that answer any more: the request reaches the backend,
+      // and a log that said "rule" would name an answer nobody gave.
+      expect(decision).toEqual({ kind: 'passthrough', reason: 'variant_missing' });
+      expect(log.entries.at(-1)).toMatchObject({ source: 'passthrough', variant: null });
+    });
+
+    it('does not spend the pick on a request it did not answer', async () => {
+      const { server, id } = await pickThenEdit({ variant: 'gone' });
+
+      server.decide(target, id);
+
+      expect((await detailOf(server, id)).rules[0]).toMatchObject({ times: 1, remaining: 1 });
+    });
+
+    it('lets the request through when the response function an Auto pick needs is gone', async () => {
+      const { server, id } = await pickThenEdit({ auto: true });
+
+      expect(server.decide(target, id)).toEqual({ kind: 'passthrough', reason: 'variant_missing' });
+    });
+
+    it('answers again once the handler has the variant back', async () => {
+      const { server, id } = await pickThenEdit({ variant: 'gone' });
+      server.decide(target, id);
+
+      server.update({ mocks: [...handlers, editable] });
+
+      expect(server.decide(target, id)).toMatchObject({
+        kind: 'answer',
+        answer: { kind: 'variant', variant: 'gone' },
+      });
+    });
   });
 
   it('replaces the scenarios when they are given', async () => {

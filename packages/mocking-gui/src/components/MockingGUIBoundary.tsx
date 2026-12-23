@@ -15,7 +15,7 @@ import MockingGUIToggle from './MockingGUIToggle';
 
 const MockingGUIBoundary = (props: { config?: MockingConfig } & PropsWithChildren) => {
   const { config, children } = props;
-  const { isReady, sessionId } = useSetupMockingGUIWorker(config);
+  const { isReady, sessionId, sessionKnown } = useSetupMockingGUIWorker(config);
 
   if (!isReady) {
     return <LoadingPage />;
@@ -23,13 +23,21 @@ const MockingGUIBoundary = (props: { config?: MockingConfig } & PropsWithChildre
 
   return (
     <>
-      <InternalUI isReady={isReady} sessionId={sessionId} />
+      <InternalUI isReady={isReady} sessionId={sessionId} sessionKnown={sessionKnown} />
       {children}
     </>
   );
 };
 
-const InternalUI = ({ isReady, sessionId }: { isReady: boolean; sessionId: string | null }) => {
+const InternalUI = ({
+  isReady,
+  sessionId,
+  sessionKnown,
+}: {
+  isReady: boolean;
+  sessionId: string | null;
+  sessionKnown: boolean;
+}) => {
   const [isOpen, setIsOpen] = useState(false);
   const { styleText, isStyleLoading } = useMockingGUIStyles(isReady);
 
@@ -45,7 +53,11 @@ const InternalUI = ({ isReady, sessionId }: { isReady: boolean; sessionId: strin
     <>
       {isOpen && styleText && !isStyleLoading && (
         <ShadowRootPortal styleText={styleText}>
-          <MockingGUIPanel onClosePanel={handleClosePanel} sessionId={sessionId} />
+          <MockingGUIPanel
+            onClosePanel={handleClosePanel}
+            sessionId={sessionId}
+            sessionKnown={sessionKnown}
+          />
         </ShadowRootPortal>
       )}
       <MockingGUIToggle

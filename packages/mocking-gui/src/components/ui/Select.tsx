@@ -14,7 +14,15 @@ import { cn } from '@lib/utils';
  */
 const Select = ({ disabled, ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) => {
   const locked = React.useContext(SessionLockContext);
-  return <SelectPrimitive.Root {...props} disabled={locked || disabled} />;
+  // Keyed by the lock: a list that is open when the lock turns on would still
+  // take a choice, so the select starts over, closed.
+  return (
+    <SelectPrimitive.Root
+      key={locked ? 'locked' : 'open'}
+      {...props}
+      disabled={locked || disabled}
+    />
+  );
 };
 
 const SelectGroup = SelectPrimitive.Group;

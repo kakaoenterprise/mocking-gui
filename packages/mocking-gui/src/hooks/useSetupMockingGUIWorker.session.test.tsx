@@ -34,9 +34,9 @@ vi.mock('./useSwaggerHandlerSetup', () => {
 
 const forwardMarker = { kind: 'forward' };
 const createSessionForwardHandlers = vi.fn(() => [forwardMarker]);
-type Probe = { id: string | null; mounted: boolean };
-const noSession: Probe = { id: null, mounted: true };
-const inSession: Probe = { id: 'abc123', mounted: true };
+type Probe = { id: string | null; known: boolean; mounted: boolean };
+const noSession: Probe = { id: null, known: false, mounted: true };
+const inSession: Probe = { id: 'abc123', known: true, mounted: true };
 let probeAnswer: Promise<Probe> = Promise.resolve(noSession);
 const probeSession = vi.fn(() => probeAnswer);
 
@@ -291,7 +291,7 @@ describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
   });
 
   it('stays on the sync cookie when the mock server is not mounted', async () => {
-    probeAnswer = Promise.resolve({ id: null, mounted: false });
+    probeAnswer = Promise.resolve({ id: null, known: false, mounted: false });
 
     await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
 
@@ -307,7 +307,7 @@ describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
     const leftover = 'mogu_tab=22222222-2222-4222-8222-222222222222.4; path=/';
 
     document.cookie = leftover;
-    probeAnswer = Promise.resolve({ id: null, mounted: false });
+    probeAnswer = Promise.resolve({ id: null, known: false, mounted: false });
     await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
     expect(hasCookie('mogu_tab')).toBe(false);
 
@@ -362,13 +362,11 @@ describe('useSetupMockingGUIWorker — session edge cases', () => {
     const { render, useHandlerStore } = await renderWith();
     await render({ mocks, experimental: { session: { endpoint: '/mogu' } } });
     await act(async () => {
-      useHandlerStore
-        .getState()
-        .updateHandlerConfigs('get./api/users', {
-          active: true,
-          type: 'Manual',
-          variant: 'Success',
-        });
+      useHandlerStore.getState().updateHandlerConfigs('get./api/users', {
+        active: true,
+        type: 'Manual',
+        variant: 'Success',
+      });
     });
     expect(hasCookie('mogu_tab')).toBe(true);
     expect(hasCookie('mocking_gui_sync')).toBe(false);
@@ -377,6 +375,49 @@ describe('useSetupMockingGUIWorker — session edge cases', () => {
 
     await render({ mocks });
 
+    expect(hasCookie('mogu_tab')).toBe(false);
+    expect(hasCookie('mocking_gui_sync')).toBe(true);
+  });
+
+  it('tells a session the server does not know from one it knows', async () => {
+    vi.resetModules();
+    const { default: useSetupMockingGUIWorker } = await import('./useSetupMockingGUIWorker');
+    const known: boolean[] = [];
+    const Boundary = ({ config }: { config: MockingConfig }) => {
+      known.push(useSetupMockingGUIWorker(config).sessionKnown);
+      return null;
+    };
+    root = createRoot(document.createElement('div'));
+    const config = { mocks, experimental: { session: { endpoint: '/mogu' } } };
+
+    probeAnswer = Promise.resolve({ id: 'gone', known: false, mounted: true });
+    await act(async () => {
+      root?.render(<Boundary config={config} />);
+    });
+
+    expect(known.at(-1)).toBe(false);
+    expect(resetHandlers.mock.calls.at(-1)).toEqual([forwardMarker]);
+  });
+
+  it('writes the sync cookie while the next endpoint has not answered yet: no render is left without a state', async () => {
+    const { render, useHandlerStore } = await renderWith();
+    await render({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+    await act(async () => {
+      useHandlerStore
+        .getState()
+        .updateHandlerConfigs('get./api/users', {
+          active: true,
+          type: 'Manual',
+          variant: 'Success',
+        });
+    });
+    expect(hasCookie('mocking_gui_sync')).toBe(false);
+
+    probeAnswer = new Promise(() => {});
+    await render({ mocks, experimental: { session: { endpoint: '/other' } } });
+
+    // The tab cookie of the old endpoint is gone; until the new one answers the
+    // server has only the sync cookie to render from.
     expect(hasCookie('mogu_tab')).toBe(false);
     expect(hasCookie('mocking_gui_sync')).toBe(true);
   });

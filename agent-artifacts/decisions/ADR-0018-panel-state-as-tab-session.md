@@ -221,6 +221,11 @@ Firefox에서 `keepalive` fetch를 보내고 50ms 뒤에 새로고침하면 10/1
   - Firefox의 redirect 2건(redirect된 `RSC: 1` GET, 303으로 끝나는 `Next-Action` POST)이 60초 안에 끝나지 않았습니다. `endpoint` 옵션이 없는 페이지에서도 같아(Playwright Firefox 144, 162) 이 문서의 변경과 무관합니다. 점검 6의 Firefox 항목과 같은 현상으로 보이며 `main`에서는 확인하지 않았습니다.
   - 같은 프록시 뒤의 에이전트 session 페이지는 mock 대상 요청이 `403 cross_origin`으로 보입니다. origin 규칙(ADR-0017 결정 7)대로이고, 조용히 패널 상태로 답하는 것보다 드러나는 쪽을 두었습니다.
 - 예제 앱 시나리오 8종(행 토글, 일괄 제어, Swagger handler, server action, 복제 탭, session 붙이기·떼기, 새로고침 이동, variant와 delay)은 `next start`와 `next dev` 각각 세 브라우저에서 24/24였습니다.
+- 이 수정분을 독립 리뷰 두 건(서버 쪽, 브라우저 쪽)이 다시 봤고, 브라우저 쪽에서 나온 것을 같은 날 고쳤습니다.
+  - 서버가 모르는 session id로 잠긴 패널이 "그 session이 답한다"고 안내했습니다. 패널이 서버가 모르는 session임과 빠져나가는 방법(쿠키나 헤더를 지우고 새로고침)을 안내하게 했습니다.
+  - `whoami`의 POST가 403이면 본문을 보지 않고 프록시 탓으로 경고했고, POST와 GET이 제한 시간을 따로 가져 로딩 화면이 최대 6초였습니다. `cross_origin`일 때만 프록시를 말하고, 두 요청이 제한 시간 3초 하나를 나눠 쓰게 했습니다.
+  - `endpoint`가 다른 값으로 바뀌면 새 `whoami`가 답할 때까지 `mogu_tab`도 `mocking_gui_sync`도 없었습니다. 탭 session에서 빠지는 순간 `mocking_gui_sync`를 쓰게 했습니다.
+  - 잠금이 켜지는 순간 열려 있던 select 목록은 계속 선택됐습니다. 잠금이 바뀌면 select를 닫힌 상태로 다시 만들게 했습니다.
 - 실행하지 않은 것: 화면이 있는 브라우저에서의 실제 창 포커스·탭 숨김·bfcache 복원, `ReadableStream` 요청 본문, 실제 nginx 뒤의 Next.
 
 ---
