@@ -147,6 +147,24 @@ describe('startTabSession', () => {
     expect(module.currentTabRef()).toEqual({ id: module.tabId, revision: 1 });
   });
 
+  it('goes on counting when the page clears sessionStorage, so the server does not take the next state for an old one', async () => {
+    const module = await loadModules();
+    const stop = start(module);
+    notify();
+    notify();
+    notify();
+
+    // The app's own code, a logout for one. The document and its tab ID live on.
+    window.sessionStorage.clear();
+    notify();
+
+    expect((await sentBodies()).map(body => body.revision)).toEqual([0, 1, 2, 3, 4]);
+    expect(cookieValue('mogu_tab')).toBe(`${module.tabId}.4`);
+    // Written back, so a reload continues from it.
+    expect(window.sessionStorage.getItem('MOCKING_GUI_TAB_REVISION')).toBe('4');
+    stop();
+  });
+
   it('takes the cookie back on focus and sends the state again, in case the server lost its copy', async () => {
     const module = await loadModules();
     const stop = start(module);
@@ -255,6 +273,114 @@ describe('createTabHeaderHandler', () => {
     expect(
       await run(new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } })),
     ).not.toBeNull();
+  });
+
+  it('answers the match with a plain boolean: msw before 2.11 does not await it', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler() as unknown as {
+      predicate(args: { request: Request }): unknown;
+    };
+
+    expect(handler.predicate({ request: new Request('http://localhost:3000/api/users') })).toBe(
+      false,
+    );
+    expect(
+      handler.predicate({
+        request: new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } }),
+      }),
+    ).toBe(true);
+  });
+
+  describe('in a browser that cannot hand a stream to the worker', () => {
+    // msw reads such a response to its end before the page gets any of it
+    // (WebKit 26.0), so a streamed page would arrive in one piece.
+    const withoutStreamTransfer = () => {
+      vi.stubGlobal(
+        'MessageChannel',
+        class {
+          port1 = {
+            postMessage() {
+              throw new DOMException('ReadableStream is not transferable', 'DataCloneError');
+            },
+          };
+          port2 = {};
+        },
+      );
+    };
+    const rscRequest = () =>
+      new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } });
+
+    it('does not send the request itself, so the worker does and the response streams', async () => {
+      withoutStreamTransfer();
+      const module = await loadModules();
+      const stop = start(module);
+      const handler = module.createTabHeaderHandler();
+
+      const result = await handler.run({ request: rscRequest(), requestId: 'test' });
+
+      // Matched, so it is not reported as unhandled, but answered by the network.
+      expect(result).not.toBeNull();
+      expect(result?.response).toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('still sends the state first when the last send is old', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        withoutStreamTransfer();
+        const module = await loadModules();
+        const stop = start(module);
+        const handler = module.createTabHeaderHandler();
+        vi.advanceTimersByTime(module.TAB_RESEND_MS + 1);
+
+        const result = await handler.run({ request: rscRequest(), requestId: 'test' });
+
+        expect(result?.response).toBeUndefined();
+        expect(sentRequests().map(request => `${request.method} ${request.url}`)).toEqual([
+          `POST http://localhost:3000/mogu/__mogu/tabs/${module.tabId}`,
+        ]);
+        stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it('does not hold the request when the state sent before it gets no answer in time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+    try {
+      const module = await loadModules();
+      const stop = start(module);
+      const handler = module.createTabHeaderHandler();
+      // The mock server never answers; only the time limit ends the wait.
+      fetchSpy.mockImplementation((input, init) => {
+        if (!(input as Request).url.includes('/__mogu/tabs/')) {
+          return Promise.resolve(new Response(null, { status: 200 }));
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          if (init?.signal?.aborted) reject(init.signal.reason);
+        });
+      });
+      vi.advanceTimersByTime(module.TAB_RESEND_MS + 1);
+
+      await getResponse(
+        [handler],
+        new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } }),
+      );
+
+      expect(timeout).toHaveBeenCalledWith(1000);
+      expect(sentRequests().map(request => request.url)).toEqual([
+        `http://localhost:3000/mogu/__mogu/tabs/${module.tabId}`,
+        'http://localhost:3000/page?_rsc=1',
+      ]);
+      stop();
+    } finally {
+      timeout.mockRestore();
+      fetchSpy.mockImplementation(async () => new Response(null, { status: 200 }));
+      vi.useRealTimers();
+    }
   });
 
   it('sends the state first when the last send is old, so a copy the server lost is back for the render', async () => {

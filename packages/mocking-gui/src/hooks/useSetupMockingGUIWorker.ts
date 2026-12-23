@@ -188,18 +188,6 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
   }, [sessionEndpoint]);
 
   useEffect(() => {
-    if (!tabSessionEndpoint || !isHandlersReady) return;
-    return startTabSession({
-      endpoint: tabSessionEndpoint,
-      readConfigs: () => useHandlerStore.getState().handlerConfigs,
-      subscribe: onChange =>
-        useHandlerStore.subscribe((state, previous) => {
-          if (state.handlerConfigs !== previous.handlerConfigs) onChange();
-        }),
-    });
-  }, [tabSessionEndpoint, isHandlersReady]);
-
-  useEffect(() => {
     // Known to run on its own panel state without a tab session (no endpoint, or
     // no mock server answered): a tab cookie left behind must not outrank the
     // sync cookie on the server.
@@ -242,6 +230,21 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
     sessionEndpoint,
     tabSessionEndpoint,
   ]);
+
+  useEffect(() => {
+    // After the handlers are in place: the tab's state goes as a beacon, which
+    // cannot be marked for the worker, so the handler that lets it through has
+    // to be installed before the first one is sent.
+    if (!tabSessionEndpoint || !isMockingReady) return;
+    return startTabSession({
+      endpoint: tabSessionEndpoint,
+      readConfigs: () => useHandlerStore.getState().handlerConfigs,
+      subscribe: onChange =>
+        useHandlerStore.subscribe((state, previous) => {
+          if (state.handlerConfigs !== previous.handlerConfigs) onChange();
+        }),
+    });
+  }, [tabSessionEndpoint, isMockingReady]);
 
   return {
     isReady: isMockingReady,

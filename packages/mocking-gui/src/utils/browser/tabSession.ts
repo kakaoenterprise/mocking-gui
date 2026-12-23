@@ -22,7 +22,8 @@ import type { StoredHandlerVariants } from '@mocking-gui-types/handler';
  *   (a reload). It is written ahead of time, on load, focus, show and change:
  *   one written in `beforeunload` misses a Chromium reload (ADR-0018, check 1).
  * - The worker adds `x-mogu-tab` to the app's own Next.js requests, so a tab in
- *   the background is rendered with its own state too. The server can lose its
+ *   the background is rendered with its own state too (not in a browser that
+ *   cannot hand a response stream to its worker: there the cookie names the tab). The server can lose its
  *   copy without the tab knowing (a restart, the 30 minute expiry), so the state
  *   is sent again before such a request once the last send is `TAB_RESEND_MS` old.
  *
@@ -44,18 +45,29 @@ const trimEndpoint = (endpoint: string): string => endpoint.replace(/\/+$/, '');
 
 const tabStorage = () => resolveWebStorage('sessionStorage');
 
-/** Revision of this tab's panel state. Kept in sessionStorage, so a reload continues it. */
+/**
+ * The newest revision this document has counted. The page's own code can clear
+ * sessionStorage (a logout) while the document, and with it the tab ID, lives
+ * on: counting from 0 again under the same ID would make the server take every
+ * state that follows for an old one and keep the copy it has.
+ */
+let countedRevision = 0;
+
+/** Revision of this tab's panel state. Kept in sessionStorage too, so a reload continues it. */
 export const readTabRevision = (): number => {
   const raw = readStorageItem(tabStorage(), SESSION_STORAGE_KEY.MOCKING_GUI_TAB_REVISION);
   const value = Number(raw);
-  return raw !== null && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  const stored = raw !== null && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  countedRevision = Math.max(countedRevision, stored);
+  return countedRevision;
 };
 
 const bumpTabRevision = (): void => {
+  countedRevision = readTabRevision() + 1;
   writeStorageItem(
     tabStorage(),
     SESSION_STORAGE_KEY.MOCKING_GUI_TAB_REVISION,
-    String(readTabRevision() + 1),
+    String(countedRevision),
   );
 };
 
@@ -188,6 +200,30 @@ const isOwnNextRequest = (request: Request): boolean => {
   return fromNext && !request.headers.has(TAB_HEADER);
 };
 
+let streamReachesWorker: boolean | null = null;
+
+/**
+ * Whether the page can hand a response stream to its service worker; the check
+ * msw makes. Where it cannot (WebKit 26.0), msw reads a handler's response to
+ * its end before the page gets any of it, so a streamed page transition sent
+ * from here would arrive in one piece (1.86 s against 0.07 s for the first
+ * paint of a page with a 1.8 s `Suspense` boundary; ADR-0018, check 7).
+ */
+const canHandStreamToWorker = (): boolean => {
+  if (streamReachesWorker === null) {
+    try {
+      const stream = new ReadableStream({ start: controller => controller.close() });
+      const channel = new MessageChannel();
+      channel.port1.postMessage(stream, [stream]);
+      channel.port1.close();
+      streamReachesWorker = true;
+    } catch {
+      streamReachesWorker = false;
+    }
+  }
+  return streamReachesWorker;
+};
+
 /**
  * Matches the app's own Next.js requests and nothing else. A handler that
  * matches a request counts as handling it for MSW, even without a response, so
@@ -223,6 +259,10 @@ export const createTabHeaderHandler = (): HttpHandler =>
     await resendIfStale();
     const ref = currentTabRef();
     if (!ref) return undefined;
+    // The response could not be streamed to the page from here. Without one the
+    // worker sends the original request, and the `mogu_tab` cookie names the tab:
+    // right for the tab the user is in, not for one in the background.
+    if (!canHandStreamToWorker()) return undefined;
 
     const headers = new Headers(request.headers);
     headers.set(TAB_HEADER, formatTabRef(ref));

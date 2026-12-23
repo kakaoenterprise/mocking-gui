@@ -465,6 +465,37 @@ describe('installMockingServer — Swagger sources', () => {
       vi.useRealTimers();
     }
   });
+
+  it('reads a source again outside the render whose backend request started it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let watched: { mockRestore(): void } | null = null;
+    try {
+      failing = true;
+      installed = await installMockingServer({
+        swagger: [{ name: 'Docs', configUrl: DOCS, serverUrl: BACKEND }],
+      });
+      failing = false;
+      vi.advanceTimersByTime(60_000);
+
+      // What a framework that tracks a render's fetches through async context would see.
+      const seenByDocsRead: unknown[] = [];
+      const interceptedFetch = globalThis.fetch;
+      watched = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === DOCS) seenByDocsRead.push(currentMockingContext());
+        return interceptedFetch(input, init);
+      });
+      await withMockingContext({ sessionId: 'render' }, () => fetch(`${BACKEND}/pets`));
+
+      await vi.waitFor(() => expect(seenByDocsRead).toHaveLength(1));
+      expect(seenByDocsRead).toEqual([null]);
+    } finally {
+      watched?.mockRestore();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('installMockingServer — tab sessions (ADR-0018)', () => {

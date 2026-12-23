@@ -171,6 +171,20 @@ describe('tab sessions — readTab', () => {
     warn.mockRestore();
   });
 
+  it('waits again for a missed revision once the tab is heard from: its newer state may be on its way', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = createServer();
+    await server.readTab({ id: TAB, revision: 3 }, { waitMs: 10 });
+
+    // An older send of the tab arrives late; the one the request names follows it.
+    await putTab(server, 2);
+    const pending = server.readTab({ id: TAB, revision: 3 }, { waitMs: 1000 });
+    await putTab(server, 3, { [PRODUCTS]: manual('ok') });
+
+    expect(await pending).toEqual({ [PRODUCTS]: manual('ok') });
+    warn.mockRestore();
+  });
+
   it('keeps the newest revision it waited for in vain, whichever wait ends last', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const server = createServer();

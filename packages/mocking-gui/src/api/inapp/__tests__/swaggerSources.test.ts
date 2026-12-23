@@ -138,6 +138,33 @@ describe('loadSwaggerSources', () => {
     expect(pending).toHaveLength(1);
   });
 
+  it('gives up a read that does not answer after attemptTimeoutMs, so the source is read again', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let reads = 0;
+    // A connection that hangs: only the signal of the read ends it.
+    vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit) => {
+      reads += 1;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
+    });
+    let now = 0;
+
+    const sources = await loadSwaggerSources([A], {
+      now: () => now,
+      startWaitMs: 5,
+      retryMs: 10,
+      attemptTimeoutMs: 30,
+    });
+    await new Promise(resolve => setTimeout(resolve, 80));
+    now = 10_000;
+    sources.retry();
+    await tick();
+
+    expect(reads).toBe(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('runs every load through `run`, so a retry started inside a render is not a fetch of that render', async () => {
     const pending = stubFetch();
     let runs = 0;

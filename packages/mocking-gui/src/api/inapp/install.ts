@@ -146,7 +146,7 @@ const mergeHandlers = (
 /**
  * The response of the first handler that answers, like MSW's `getResponse`. Run
  * here because a path-only handler url needs `resolutionContext`, and
- * `getResponse` takes one only from msw 2.10.5; the package supports msw from 2.8.
+ * `getResponse` takes one only from msw 2.10.3; the package supports msw from 2.8.
  */
 const firstResponse = async (
   handlers: RequestHandler[],

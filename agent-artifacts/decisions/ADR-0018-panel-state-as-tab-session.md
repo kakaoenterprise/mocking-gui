@@ -1,5 +1,5 @@
 ---
-version: 1.3.0
+version: 1.4.0
 name: 'ADR-0018: 서버 렌더 앱에서 패널 상태를 탭 session으로 저장소에 둔다 (experimental)'
 type: adr
 status: proposed
@@ -11,7 +11,7 @@ description: '서버 렌더가 있는 앱에서 패널 상태를 탭 ID를 이�
 
 **Status**: Proposed
 **Date**: 2026-12-22 (프로토타입 점검, 구현과 구현 후 점검 반영: 같은 날)
-**Implementation**: PR 50에 포함 (`13b0966`, 리뷰 반영 `fbddaad` 이후)
+**Implementation**: PR 50에 포함 (`13b0966`, 리뷰 반영 `fbddaad`·`faec53b`·`7639a70` 이후)
 **Deciders**: Project Owner (2026-12-22 방향 결정: 패널 상태도 에이전트처럼 저장소 형태로 통일한다. 서버 렌더가 없으면 브라우저, 있으면 서버에 둔다. 결정할 것은 근거를 기반으로 권장안으로 정한다)
 **Affected Stakeholders**: 서버 렌더 앱에서 패널을 쓰는 사람, `installMockingServer`·`mountMockServer` 사용자
 **Links**: ADR-0001 · ADR-0008 · ADR-0014 · ADR-0015 · ADR-0017 (Open Question 1·2·6)
@@ -177,6 +177,22 @@ Firefox에서 `keepalive` fetch를 보내고 50ms 뒤에 새로고침하면 10/1
 - worker가 307 응답을 돌려주고 브라우저가 따라가게 하는 방법도 시험했습니다. Chromium은 5/5 고쳐졌지만 WebKit은 따라간 뒤에도 `redirected`가 `false`여서 5/5 그대로였습니다. 그래서 redirect된 GET은 답하지 않고 원래 요청을 worker가 직접 보내게 했습니다(결정 3).
 - Firefox는 서버가 redirect하는 RSC 요청이 탭 ID 헤더 handler가 없는 에이전트 session 페이지에서도 실패했습니다(`A ServiceWorker intercepted the request and encountered an unexpected error`, `mockServiceWorker.js`). 이 문서의 변경과 무관하고, `main`에서 같은지는 확인하지 않았습니다.
 
+**점검 7: 세 번째 리뷰(2026-12-23)에서 나온 항목**
+
+조건은 점검 6과 같고 포트는 3999, backend는 로컬 `127.0.0.1:4599`입니다. WebKit 26.0은 playwright-core 1.57.0, 나머지는 점검 4와 같은 빌드입니다. 검증용 페이지(`/verify-rd`에서 1.8초 뒤에 채워지는 `Suspense` 경계가 있는 페이지로 이동)는 커밋하지 않았습니다.
+
+| 확인한 것                                                                             | 고치기 전 (`7639a70`)                            | 고친 뒤                                                        |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------- |
+| 탭 session 페이지에서 스트리밍되는 페이지로 이동, 첫 화면이 보일 때까지 (WebKit 26.0) | 1,854 · 1,863 · 1,869ms (fallback이 보이지 않음) | 76 · 71 · 64ms                                                 |
+| 같은 이동을 에이전트 session 페이지에서 (WebKit 26.0)                                 | 70 · 61 · 70ms                                   | 81 · 67 · 68ms                                                 |
+| 같은 이동, 탭 session (Chromium 161 / WebKit 27.2)                                    | (점검하지 않음)                                  | 72 · 40 · 74ms / 73 · 73 · 68ms                                |
+| 패널을 3번 바꾼 뒤 페이지가 `sessionStorage.clear()`를 부르고 한 번 더 바꿈           | 탭이 보낸 revision `0, 1, 2, 3, 1` (단위 테스트) | 네 브라우저 모두 서버 사본 revision 4, 패널과 같은 상태로 렌더 |
+| 뒤에 있는 탭의 `router.refresh()` (WebKit 26.0)                                       | (점검하지 않음)                                  | 쿠키로 처리되어 마지막으로 본 탭의 상태                        |
+
+- 버퍼링의 원인: msw는 handler가 돌려준 응답을 worker로 넘길 때 `ReadableStream`을 넘길 수 있으면 stream으로, 없으면 본문을 끝까지 읽은 뒤 넘깁니다(msw 2.12.10 `createRequestListener`). WebKit 26.0은 stream을 넘기지 못합니다. 별도 리뷰가 같은 분기를 Chromium 143, Firefox 144에서도 재어 그 둘은 넘길 수 있음을 확인했습니다.
+- revision이 되돌아간 원인: 탭 ID는 문서의 메모리에도 있지만 revision은 `sessionStorage`에만 있었습니다. 저장소가 지워지면 같은 ID로 0부터 다시 세고, 서버는 사본보다 작은 revision을 버립니다.
+- 리뷰가 지운 줄 여섯 곳(렌더 문맥 벗어나기, Swagger 읽기 제한 시간, 동기 `predicate`, 통과 handler, 재전송 제한 시간, 기다린 기록 지우기)은 지워도 테스트가 통과했습니다. 각각을 잡는 테스트를 더했고, 그 줄을 지우면 해당 테스트가 실패하는 것을 확인했습니다.
+
 ---
 
 ## 결정
@@ -256,6 +272,9 @@ sequenceDiagram
   - 이 handler는 Next 요청에만 맞습니다. 모든 요청에 맞는 handler는 응답을 내지 않아도 MSW가 "처리됨"으로 보아, 앱의 `onUnhandledRequest`가 한 번도 불리지 않습니다. `http.all`에 판정 함수를 넘기는 방법은 msw 2.11부터라, peer 범위(`^2.8.0`)에 맞춰 `HttpHandler`를 상속해 `predicate`를 바꿨습니다(2.8.0, 2.10.5, 2.11.0, 2.12.10에서 실행 확인).
   - 페이지가 mock 서버로 보내는 자기 요청(`<endpoint>/__mogu/*`)은 통과시키는 handler를 따로 둡니다. beacon에는 `msw/passthrough` 표시를 붙일 수 없어, 없으면 worker가 매번 unhandled로 알리고 `onUnhandledRequest: 'error'`인 앱에서는 상태가 서버에 닿지 않습니다. `whoami`는 handler가 설치되기 전에 나가므로 `bypass`로 표시합니다.
   - 서버가 redirect한 GET(미들웨어 redirect)은 다시 보낸 응답으로 답하지 않고, 원래 요청을 worker가 직접 보내게 둡니다. 이 요청에는 헤더가 없어 쿠키로 처리됩니다(점검 6).
+  - 응답 stream을 worker로 넘기지 못하는 브라우저(WebKit 26.0)에서는 요청을 다시 보내지 않습니다. msw가 그 응답을 끝까지 읽은 뒤에야 페이지에 주므로 스트리밍되는 페이지가 한꺼번에 나타나기 때문입니다. 판정은 msw와 같은 방법(`MessageChannel`로 `ReadableStream`을 넘겨 봄)으로 하고, 이 요청도 쿠키로 처리됩니다. 재전송(5초)은 그대로 먼저 합니다(점검 7).
+  - 탭의 revision은 `sessionStorage`와 문서의 메모리 양쪽에 두고 큰 쪽을 씁니다. 페이지가 저장소를 지워도 같은 탭 ID로 revision이 되돌아가지 않습니다(점검 7).
+  - 탭 session은 worker에 handler를 설치한 뒤에 시작합니다. 첫 beacon이 통과 handler보다 먼저 나가지 않게 하기 위해서입니다.
   - worker가 아직 페이지를 제어하지 않는 순간의 요청은 헤더 없이 쿠키로 처리됩니다.
   - Next 밖의 프레임워크는 이 헤더 규칙이 맞지 않으므로 쿠키만 씁니다(ADR-0017 Open Question 5).
 - **브라우저에서 backend로 가는 요청**: 지금처럼 탭 handler가 직접 답하므로 탭 ID가 필요 없습니다.
@@ -332,6 +351,10 @@ sequenceDiagram
   - 탭 session은 한 서버 프로세스의 메모리에 있습니다. 프로세스가 여러 개인 배포에서는 쓸 수 없고, 그런 앱은 `endpoint`를 설정하지 않고 쿠키 동기화를 씁니다.
   - 서버 재시작이나 만료 직후의 첫 렌더는 기본 상태입니다. 새로고침 없이 페이지 안에서만 이동하면, 마지막 전송에서 5초가 지난 첫 Next 요청부터 탭의 상태로 돌아옵니다.
   - 서버가 redirect한 페이지 이동은 쿠키로 처리되므로, 뒤에 있는 탭에서는 그 렌더 한 번이 마지막으로 본 탭의 상태로 그려집니다.
+  - 응답 stream을 worker로 넘기지 못하는 브라우저(WebKit 26.0)에서는 페이지 안 요청이 모두 쿠키로 처리되어, 뒤에 있는 탭의 요청은 마지막으로 본 탭의 상태로 그려집니다. 실제 Safari의 어느 버전부터 넘길 수 있는지는 확인하지 않았습니다.
+  - 탭 session을 쓰는 동안 앱의 Next 요청이 MSW 콘솔에 handler가 답한 요청으로 찍힙니다(worker가 헤더를 붙여 다시 보내기 때문). `quiet: true`로 끕니다.
+  - 같은 앱에서 한 탭만 `whoami`가 3초를 넘겨 쿠키 동기화로 돌고 다른 탭은 탭 session을 쓰면, 탭 session 쪽이 포커스 때 `mogu_tab`을 다시 써서 쿠키 쪽 탭의 새로고침이 그 탭의 사본으로 그려집니다. 코드만 읽어 확인했고 실행하지 않았습니다.
+  - `respond`만 정의한 handler는 에이전트 session에서만 답합니다. 탭 session과 쿠키 경로는 탭의 worker와 같은 함수(`responseVariants`, `responseVariantsFn`)를 쓰므로 그런 handler를 실제 backend로 통과시킵니다(`13b0966`에도 있던 동작).
   - 쿠키는 같은 host의 모든 포트가 같이 씁니다. `localhost`의 다른 포트에서 이 라이브러리를 쓰는 앱이 있으면 `mogu_tab`과 `mocking_gui_sync`를 서로 지우거나 덮을 수 있고, 각 앱은 다음 로드·포커스·탭 표시·변경 때 자기 쿠키를 다시 씁니다.
   - 새 탭의 첫 문서 요청에는 마지막으로 사용자가 본 탭의 ID가 실립니다. 새 탭은 아직 자기 ID가 없기 때문입니다. 그래서 첫 화면만 그 탭의 상태로 그려지고, 이후 요청부터는 새 탭의 ID가 쓰입니다. 지금 쿠키 동기화에서도 같은 일이 생깁니다.
   - 브라우저 세션 복원과 닫은 탭 다시 열기도 첫 문서 요청에 마지막 탭의 ID가 실립니다.

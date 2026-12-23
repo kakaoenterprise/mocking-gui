@@ -156,7 +156,7 @@ The GUI panel keeps the browser and the server in step through one cookie, `mock
 - The value uses only characters that `encodeURIComponent` leaves untouched, so cookie APIs that re-serialize values (such as Next.js `cookies().toString()`) pass it through unchanged.
 - If your project never calls `setupMockingServer`, pass `ssrSync: false` in `MockingConfig`. The cookie is then not written at all, and any `mocking_gui_sync*` cookie an earlier version left behind is removed on the next panel change.
 - Panel state is kept per browser tab, but cookies are shared by every tab of the site, so the cookie reflects **the tab that last wrote it** — including a tab that just opened with the defaults. A tab writes the cookie again when it becomes visible, but a server render can still show another tab's state (for example with two windows side by side); see [Server render shows another tab's handler state](../troubleshooting#server-render-shows-another-tab-s-handler-state).
-- A page that sets `experimental.session.endpoint` does not write this cookie and removes one left behind: its server render reads the tab's state from the mounted server instead. See [Tab sessions](#tab-sessions).
+- A page that keeps a tab session does not write this cookie and removes one left behind: its server render reads the tab's state from the mounted server instead. That is a page that sets `experimental.session.endpoint`, got an answer from the mounted server's `whoami`, and is not inside a mock session; a page whose `whoami` did not answer, or one inside a session, still writes the cookie. See [Tab sessions](#tab-sessions).
 
 ### `createMockServer` (experimental)
 
@@ -198,7 +198,7 @@ curl -X POST "$APP/mogu/__mogu/sessions/$SESSION/picks" -H 'content-type: applic
 
 - A request no enabled mock answers goes to the real backend. The log records it with `source: 'passthrough'` and no status. Swagger handler configs are not answered by a session.
 - The log has no status for an Auto answer either: the session decides it, but the response function runs where the request is.
-- A handler may define `respond(request, { params })`, which returns a web `Response`. A stream body is sent chunk by chunk, which is how a streaming or file response is mocked.
+- A handler may define `respond(request, { params })`, which returns a web `Response`. A stream body is sent chunk by chunk, which is how a streaming or file response is mocked. Only a mock session answers with `respond`: the panel in the browser, a tab session and the `mocking_gui_sync` path use `responseVariants` and `responseVariantsFn`, so a handler with nothing but `respond` goes to the real backend there.
 
 ### `installMockingServer` (experimental)
 
@@ -319,13 +319,16 @@ Limits:
 
 - The first render after the server restarts or the tab session expired uses the defaults. A tab that only navigates inside the page gets its state back with the first Next.js request sent more than 5 s after its last send.
 - A page transition the server redirects (a middleware redirect) is sent without `x-mogu-tab` and named by the cookie, so in a background tab that one render uses the state of the tab the user saw last. A response built by the worker is never `redirected`, and Next.js needs that flag to move the address.
+- In a browser that cannot hand a response stream to its service worker (WebKit 26.0; Chromium 161, Firefox 162 and WebKit 27.2 can), the worker does not add `x-mogu-tab`: msw would hold such a response until it ends, so a streamed page would arrive in one piece. Those requests are named by the cookie, so a background tab is rendered with the state of the tab the user saw last.
+- If the page's own code clears `sessionStorage`, the tab keeps its id and revision until the next load, and the server's copy keeps following the panel. A reload after that starts a new tab session.
+- With the tab session on, the app's Next.js requests appear in the MSW console as answered by a handler (`[MSW] GET …?_rsc=…`), because the worker sends them again with the header. Start the worker with `quiet: true` to hide them.
 - With the tab session on, the worker's `onUnhandledRequest` still sees every request no handler matches. The page's own calls to `<endpoint>/__mogu/…` are let through and not reported.
 - Cookies are shared by every port of a host. Two apps on `localhost` that both use the library take turns with `mogu_tab` and `mocking_gui_sync`: each rewrites its own cookie on its next load, focus, show or change.
 - The first document request of a new tab, a restored session or a reopened tab carries the id of the tab the user saw last, so that first render uses that tab's state.
 - A reload clicked in an inactive window may reach the server before the window's focus rewrote the cookie.
 - Code that changes the panel state and calls `location.reload()` in the same task can render the previous state in Chromium. A reload the user starts after a change is not affected.
 - A state larger than the beacon quota (64 KiB) is sent with `fetch`, which a reload right after the change can cancel.
-- A page that is not in tab session mode (no `endpoint`, or the mock server did not answer `whoami` in 3 s) removes the `mogu_tab` cookie, so its server renders follow `mocking_gui_sync` again.
+- A page that is not in tab session mode (no `endpoint`, or the mock server did not answer `whoami` in 3 s) removes the `mogu_tab` cookie when it finds that out, so its server renders follow `mocking_gui_sync` again. If another tab of the same app keeps a tab session, that tab writes `mogu_tab` again on its next focus, and a reload of the first page is then rendered from that tab's copy.
 - A delay the server cannot use (a negative number, a non-number) is dropped from the tab's copy; the rest of the state is kept.
 - Only the Next.js request headers above are tagged. With other frameworks, requests in the page are named by the cookie, which follows the tab that last loaded, got focus or changed.
 

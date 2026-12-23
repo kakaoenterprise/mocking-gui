@@ -234,6 +234,21 @@ describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
     expect(isTabHeaderHandler(resetHandlers.mock.calls.at(-1)?.at(-1))).toBe(true);
   });
 
+  it('lets the tab’s own calls to the mock server through the worker, before the first one is sent', async () => {
+    await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+
+    const withPassthrough = resetHandlers.mock.calls.findIndex(handlers =>
+      handlers.some(
+        handler => (handler as { info?: { path?: unknown } }).info?.path === '/mogu/__mogu/*',
+      ),
+    );
+    expect(withPassthrough).toBeGreaterThanOrEqual(0);
+    // A beacon cannot be marked for the worker, so the handler has to be there first.
+    expect(tabBeacon.mock.invocationCallOrder[0]).toBeGreaterThan(
+      resetHandlers.mock.invocationCallOrder[withPassthrough],
+    );
+  });
+
   it('does not start a tab session inside an agent session', async () => {
     probeAnswer = Promise.resolve(inSession);
 
