@@ -23,7 +23,7 @@ import { readStorageItem, resolveWebStorage, writeStorageItem } from './webStora
  *
  * The ID names the tab's session on its app server when the page sets
  * `experimental.session.endpoint` (ADR-0018): it then travels in the `mogu_tab`
- * cookie, the `x-mogu-tab` header and the tab's `PUT`. Otherwise it stays in the
+ * cookie, the `x-mogu-tab` header and the path of the tab's `POST`. Otherwise it stays in the
  * tab. No entry point exports it. Inspect it in DevTools → Application →
  * Session Storage.
  */

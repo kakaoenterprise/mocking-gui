@@ -77,6 +77,19 @@ const clearTabCookie = (id: string): void => {
   document.cookie = `${TAB_COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax`;
 };
 
+/**
+ * Removes the tab cookie, whichever tab it names. For a page that does not keep
+ * a tab session: the server reads `mogu_tab` before `mocking_gui_sync`, so one
+ * left behind (an earlier load in tab session mode, an option removed) would
+ * keep server renders on a copy nobody updates. The mirror of `startTabSession`
+ * removing the sync cookie; a tab that does keep a session writes its cookie
+ * again on its next load, focus, show or change.
+ */
+export const removeTabCookie = (): void => {
+  if (getCookie(document.cookie, TAB_COOKIE) === null) return;
+  document.cookie = `${TAB_COOKIE}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax`;
+};
+
 let warnedSend = false;
 /** `Date.now()` of the last time this tab sent its state. */
 let lastSentAt = 0;

@@ -61,6 +61,22 @@ describe('tab sessions — POST /__mogu/tabs/:id', () => {
     );
   });
 
+  it('drops a delay it cannot use and keeps the rest of the state', async () => {
+    const server = createServer();
+
+    // The panel's delay input accepts "-5", and JSON turns Infinity into null.
+    const response = await putTab(server, 1, {
+      [PRODUCTS]: { active: true, type: 'Manual', variant: 'ok', delay: -5 },
+      'get.https://api.test/other': { active: true, type: null, delay: null },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await server.readTab({ id: TAB, revision: 1 }, { waitMs: 0 })).toEqual({
+      [PRODUCTS]: { active: true, type: 'Manual', variant: 'ok' },
+      'get.https://api.test/other': { active: true, type: null },
+    });
+  });
+
   it('lists a tab session with its kind and revision', async () => {
     const server = createServer();
     await openSession(server);

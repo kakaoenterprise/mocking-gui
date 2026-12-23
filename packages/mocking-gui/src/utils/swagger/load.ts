@@ -9,9 +9,10 @@ import type { HandlerState } from '@mocking-gui-types/handler';
 export const loadSwaggerHandlers = async (
   configUrl: string,
   serverUrl?: string,
+  { signal }: { signal?: AbortSignal } = {},
 ): Promise<HandlerState[]> => {
   try {
-    const res = await fetch(configUrl, { method: 'GET' });
+    const res = await fetch(configUrl, { method: 'GET', signal });
     // Error handling (e.g., 403 Forbidden, 404 Not Found, etc.)
     if (!res.ok) {
       const statusText = res.statusText || 'Unknown Error';

@@ -404,6 +404,69 @@ describe('request context', () => {
   });
 });
 
+describe('installMockingServer — Swagger sources', () => {
+  let docs: http.Server;
+  let DOCS = '';
+  let docRequests = 0;
+  let failing = true;
+
+  beforeAll(async () => {
+    docs = http.createServer((_request, response) => {
+      docRequests += 1;
+      if (failing) {
+        response.writeHead(503).end();
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          openapi: '3.0.0',
+          paths: { '/pets': { get: { responses: { 200: { description: 'ok' } } } } },
+        }),
+      );
+    });
+    await new Promise<void>(resolve => docs.listen(0, '127.0.0.1', resolve));
+    DOCS = `http://127.0.0.1:${(docs.address() as AddressInfo).port}/openapi.json`;
+  });
+
+  afterAll(async () => {
+    await new Promise(resolve => docs.close(resolve));
+  });
+
+  it('reads a source again after it failed when the server started', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      docRequests = 0;
+      failing = true;
+      const context = vi.fn(() => ({ cookie: null }));
+      installed = await installMockingServer({
+        swagger: [{ name: 'Docs', configUrl: DOCS, serverUrl: BACKEND }],
+        context,
+      });
+      expect(docRequests).toBe(1);
+
+      // No handler for the Swagger url yet: the request context is not even read.
+      await fetch(`${BACKEND}/pets`);
+      expect(context).not.toHaveBeenCalled();
+      expect(docRequests).toBe(1);
+
+      // The document answers now; the next backend request after the retry interval reads it again.
+      failing = false;
+      vi.advanceTimersByTime(60_000);
+      await fetch(`${BACKEND}/pets`);
+      await vi.waitFor(() => expect(docRequests).toBe(2));
+      await vi.waitFor(async () => {
+        await fetch(`${BACKEND}/pets`);
+        expect(context).toHaveBeenCalled();
+      });
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('installMockingServer — tab sessions (ADR-0018)', () => {
   const configsFor = (variant: string): Record<string, StoredHandlerVariants> => ({
     [getHandlerKey(userHandler)]: { active: true, type: HandlerType.MANUAL, variant, delay: 0 },

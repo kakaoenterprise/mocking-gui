@@ -100,8 +100,13 @@ export type MockingConfig = {
      * When the page carries a session (the `mogu_session` cookie or the
      * `x-mogu-session` header), every request a handler matches is answered by
      * that session on the server, the same one that answers server rendering. The
-     * panel state of the tab is then not used for answering. Without a session
-     * the page behaves as usual.
+     * panel state of the tab is then not used for answering.
+     *
+     * Without a session the page answers from its own panel as usual, but its
+     * server renders change source: when the mock server at `endpoint` answers,
+     * the tab sends its panel state there (a tab session, ADR-0018), the server
+     * renders each request with the state of the tab it comes from, and the
+     * shared `mocking_gui_sync` cookie is no longer written.
      */
     session?: { endpoint: string };
   };

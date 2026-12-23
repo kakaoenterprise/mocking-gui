@@ -75,9 +75,31 @@ export interface InstalledMockingServer {
   close(): void;
 }
 
-interface Installation extends InstalledMockingServer {
-  update(options: InstallMockingServerOptions, handlers: HandlerState[]): void;
+type SwaggerSource = { configUrl: string; serverUrl?: string };
+
+/** Handlers of the Swagger sources that loaded, and the sources that did not. */
+interface SwaggerLoad {
+  handlers: HandlerState[];
+  failed: SwaggerSource[];
 }
+
+interface Installation extends InstalledMockingServer {
+  update(options: InstallMockingServerOptions, swagger: SwaggerLoad): void;
+}
+
+/**
+ * A Swagger document that does not answer must not hold up the server start:
+ * `installMockingServer` is awaited in `instrumentation.ts`.
+ */
+const SWAGGER_LOAD_TIMEOUT_MS = 5000;
+
+/**
+ * How long after a failed load a source is read again. The interceptor is
+ * installed once, so a document that was down when the server started (the
+ * backend not up yet, no VPN) would otherwise stay out until a restart, while
+ * the browser's panel reads it later and turns its handlers on.
+ */
+const SWAGGER_RETRY_MS = 10_000;
 
 const getGlobal = () =>
   globalThis as unknown as { __MOCKING_GUI_INSTALLED_SERVER__?: Installation };
@@ -134,22 +156,48 @@ const createTargetFilter = (handlers: HandlerState[]): ((request: Request) => bo
   };
 };
 
-const loadSwaggerHandlersSafe = async (source: { configUrl: string; serverUrl?: string }) => {
-  try {
-    return await loadSwaggerHandlers(source.configUrl, source.serverUrl);
-  } catch {
-    console.warn(`[MockingGUI Server] Failed to load swagger from ${source.configUrl}`);
-    return [];
-  }
+const loadSwaggerSources = async (
+  sources: readonly SwaggerSource[],
+  { quiet = false }: { quiet?: boolean } = {},
+): Promise<SwaggerLoad> => {
+  const loaded = await Promise.all(
+    sources.map(async source => {
+      try {
+        return await loadSwaggerHandlers(source.configUrl, source.serverUrl, {
+          signal: AbortSignal.timeout(SWAGGER_LOAD_TIMEOUT_MS),
+        });
+      } catch {
+        if (!quiet) {
+          console.warn(
+            `[MockingGUI Server] Failed to load swagger from ${source.configUrl}; ` +
+              'it is read again while the server runs.',
+          );
+        }
+        return null;
+      }
+    }),
+  );
+  return {
+    handlers: loaded.flatMap(handlers => handlers ?? []),
+    failed: sources.filter((_, index) => loaded[index] === null),
+  };
 };
+
+const mergeHandlers = (
+  options: InstallMockingServerOptions,
+  swaggerHandlers: HandlerState[],
+): HandlerState[] =>
+  mergeHandlersWithSwagger([...(options.mocks ?? [])] as HandlerConfigOption[], swaggerHandlers);
 
 const createInstallation = (
   setupServer: SetupServerFn,
   initialOptions: InstallMockingServerOptions,
-  initialHandlers: HandlerState[],
+  initialSwagger: SwaggerLoad,
 ): Installation => {
   let options = initialOptions;
-  let handlers = initialHandlers;
+  let swagger = initialSwagger;
+  let swaggerTriedAt = Date.now();
+  let handlers = mergeHandlers(options, swagger.handlers);
   let byKey = indexByKey(handlers);
   let canAnswer = createTargetFilter(handlers);
   const cache = new Map<string, RequestHandler[]>();
@@ -180,6 +228,32 @@ const createInstallation = (
     if (cache.size >= HANDLER_CACHE_LIMIT) cache.clear();
     cache.set(key, converted);
     return converted;
+  };
+
+  const useHandlers = (next: HandlerState[]) => {
+    handlers = next;
+    byKey = indexByKey(handlers);
+    canAnswer = createTargetFilter(handlers);
+    cache.clear();
+    tabCache = new WeakMap();
+    defaults = null;
+  };
+
+  /**
+   * Reads the Swagger sources that failed again, in the background, once the
+   * last try is `SWAGGER_RETRY_MS` old. Started by a backend request rather than
+   * a timer, so an idle server does nothing.
+   */
+  const retrySwagger = () => {
+    if (swagger.failed.length === 0 || Date.now() - swaggerTriedAt < SWAGGER_RETRY_MS) return;
+    swaggerTriedAt = Date.now();
+    const tried = swagger;
+    void loadSwaggerSources(tried.failed, { quiet: true }).then(result => {
+      // Installed again meanwhile (a dev server reload): that load is the current one.
+      if (swagger !== tried) return;
+      swagger = { handlers: [...tried.handlers, ...result.handlers], failed: result.failed };
+      if (result.handlers.length > 0) useHandlers(mergeHandlers(options, swagger.handlers));
+    });
   };
 
   let warnedContext = false;
@@ -213,6 +287,8 @@ const createInstallation = (
   // different states never see each other's handlers.
   const server: SetupServer = setupServer(
     http.all('*', async ({ request }) => {
+      retrySwagger();
+
       // Checked before the context: reading it is what a static render must not do.
       if (!canAnswer(request)) return passthrough();
 
@@ -255,14 +331,11 @@ const createInstallation = (
   server.listen({ onUnhandledRequest: 'bypass' });
 
   return {
-    update(nextOptions, nextHandlers) {
+    update(nextOptions, nextSwagger) {
       options = nextOptions;
-      handlers = nextHandlers;
-      byKey = indexByKey(handlers);
-      canAnswer = createTargetFilter(handlers);
-      cache.clear();
-      tabCache = new WeakMap();
-      defaults = null;
+      swagger = nextSwagger;
+      swaggerTriedAt = Date.now();
+      useHandlers(mergeHandlers(options, swagger.handlers));
     },
     close() {
       server.close();
@@ -287,18 +360,16 @@ const createInstallation = (
 export const installMockingServer = async (
   options: InstallMockingServerOptions = {},
 ): Promise<InstalledMockingServer> => {
-  const { mocks = [], swagger = [] } = options;
-  const swaggerHandlers = (await Promise.all(swagger.map(loadSwaggerHandlersSafe))).flat();
-  const handlers = mergeHandlersWithSwagger([...mocks] as HandlerConfigOption[], swaggerHandlers);
+  const swagger = await loadSwaggerSources(options.swagger ?? []);
 
   const running = getGlobal().__MOCKING_GUI_INSTALLED_SERVER__;
   if (running) {
-    running.update(options, handlers);
+    running.update(options, swagger);
     return running;
   }
 
   const setupServer = options.setupServer ?? loadSetupServer();
-  const installation = createInstallation(setupServer, options, handlers);
+  const installation = createInstallation(setupServer, options, swagger);
   getGlobal().__MOCKING_GUI_INSTALLED_SERVER__ = installation;
   return installation;
 };

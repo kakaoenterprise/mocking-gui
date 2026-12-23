@@ -227,6 +227,7 @@ export async function register() {
 - When `context` throws, the request goes to the real backend and the first such failure of the process is logged with `console.warn`, naming the request and the reason.
 - A static or ISR page (`export const revalidate = …`) that fetches a url a handler matches still reads `context` while it is regenerated, and Next.js fails that render when `headers()` is called ("Page changed from static to dynamic at runtime"): the page keeps its old HTML. Make such a page dynamic while you mock it.
 - On a Node server you run yourself (Express, a custom server), wrap the request handling instead and leave `context` out: `withMockingContext(contextFromHeaders(req.headers), () => handle(req, res))`.
+- Swagger sources are read when the server starts, with a 5 s limit each so a document that does not answer cannot hold up the start. A source that failed is read again by the first backend request sent 10 s or more after the last try, until it loads.
 - `msw/node` is loaded from the dependencies of the working directory. Pass `setupServer` yourself when `msw` is installed somewhere else.
 - Node.js only (22.3 or later). Edge runtimes are not supported.
 
@@ -323,6 +324,8 @@ Limits:
 - A reload clicked in an inactive window may reach the server before the window's focus rewrote the cookie.
 - Code that changes the panel state and calls `location.reload()` in the same task can render the previous state in Chromium. A reload the user starts after a change is not affected.
 - A state larger than the beacon quota (64 KiB) is sent with `fetch`, which a reload right after the change can cancel.
+- A page that is not in tab session mode (no `endpoint`, or the mock server did not answer `whoami` in 3 s) removes the `mogu_tab` cookie, so its server renders follow `mocking_gui_sync` again.
+- A delay the server cannot use (a negative number, a non-number) is dropped from the tab's copy; the rest of the state is kept.
 - Only the Next.js request headers above are tagged. With other frameworks, requests in the page are named by the cookie, which follows the tab that last loaded, got focus or changed.
 
 ## Types

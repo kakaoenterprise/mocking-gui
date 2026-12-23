@@ -4,7 +4,11 @@ import { useHandlerStore } from '@store/useHandlerStore';
 import { setSsrSyncEnabled, syncStateToCookie } from '@utils/browser/cookie';
 import { ensureSessionIdentity } from '@utils/browser/session';
 import { createSessionForwardHandlers, probeSession } from '@utils/browser/sessionForward';
-import { createTabHeaderHandler, startTabSession } from '@utils/browser/tabSession';
+import {
+  createTabHeaderHandler,
+  removeTabCookie,
+  startTabSession,
+} from '@utils/browser/tabSession';
 import MockingGUIWorkerManager from '@utils/browser/workerManager';
 import { convertToMswHandler } from '@utils/handler/convertToMsw';
 import { decodeScenario } from '@utils/scenario';
@@ -193,6 +197,13 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
         }),
     });
   }, [tabSessionEndpoint, isHandlersReady]);
+
+  useEffect(() => {
+    // Known to run on its own panel state without a tab session (no endpoint, or
+    // no mock server answered): a tab cookie left behind must not outrank the
+    // sync cookie on the server.
+    if (mockSessionId === null && !tabSessionEndpoint) removeTabCookie();
+  }, [mockSessionId, tabSessionEndpoint]);
 
   useEffect(() => {
     // Children render only after the handlers are in place, so the answer of the

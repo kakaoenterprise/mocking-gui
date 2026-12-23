@@ -11,7 +11,7 @@ description: '서버 렌더가 있는 앱에서 패널 상태를 탭 ID를 이�
 
 **Status**: Proposed
 **Date**: 2026-12-22 (프로토타입 점검, 구현과 구현 후 점검 반영: 같은 날)
-**Implementation**: `feat/tab-session` 브랜치 (PR 50 위, PR 전)
+**Implementation**: PR 50에 포함 (`13b0966`, 리뷰 반영 `fbddaad` 이후)
 **Deciders**: Project Owner (2026-12-22 방향 결정: 패널 상태도 에이전트처럼 저장소 형태로 통일한다. 서버 렌더가 없으면 브라우저, 있으면 서버에 둔다. 결정할 것은 근거를 기반으로 권장안으로 정한다)
 **Affected Stakeholders**: 서버 렌더 앱에서 패널을 쓰는 사람, `installMockingServer`·`mountMockServer` 사용자
 **Links**: ADR-0001 · ADR-0008 · ADR-0014 · ADR-0015 · ADR-0017 (Open Question 1·2·6)
@@ -33,7 +33,7 @@ description: '서버 렌더가 있는 앱에서 패널 상태를 탭 ID를 이�
 
 처음 초안은 문서 요청용 쿠키를 페이지를 떠나기 직전(`beforeunload`)에 쓰려고 했습니다. 하지만 프로토타입 점검에서 Chrome 계열의 F5 새로고침에 이 쿠키가 실리지 않는 경우가 많아, "미리 써 두는" 방식으로 바꿨습니다(점검 1). 상태를 올리는 요청도 처음에는 `keepalive` PUT이었지만, Firefox에서 페이지의 MSW worker를 거친 요청이 새로고침 직전에 보내면 모두 사라져 `sendBeacon` POST로 바꿨습니다(점검 4).
 
-이 문서는 ADR-0017의 Open Question 1(탭 ID를 session ID로)과 2(패널과 session 연결)의 설계입니다. 구현은 PR 50과 별도 PR로 합니다.
+이 문서는 ADR-0017의 Open Question 1(탭 ID를 session ID로)과 2(패널과 session 연결)의 설계입니다. 구현은 처음에 별도 PR로 계획했으나 2026-12-23에 PR 50에 포함했습니다.
 
 ---
 
@@ -226,6 +226,7 @@ sequenceDiagram
 - 경로는 `POST <endpoint>/__mogu/tabs/<탭 ID>`, 본문은 `{ revision, configs }`입니다. `sendBeacon`은 POST만 보낼 수 있어 POST로 받습니다.
   - 없으면 만들고, 있으면 `configs`를 통째로 바꿉니다.
   - 서버가 모르는 handler key도 그대로 둡니다. 탭에는 Swagger handler나 예전 빌드의 handler 설정이 있을 수 있고, 사본은 탭과 같기만 하면 됩니다. 값의 형식이 틀리면 400으로 거절합니다.
+  - 쓸 수 없는 `delay`(음수, 숫자가 아닌 값)는 거절하지 않고 그 필드만 버립니다. 패널의 delay 입력은 `-5`를 받아들이고 `Infinity`는 JSON에서 `null`이 됩니다. 탭의 worker도 그런 delay는 기다리지 않습니다. 전체를 거절하면 beacon이라 탭이 알 수 없고, 사본이 예전 revision에 멈춥니다.
   - 탭 ID는 ADR-0015의 UUID v4입니다. 에이전트 session ID(12자리 16진수)와 형식이 달라서 섞이지 않습니다.
 - `configs`는 탭 store의 `handlerConfigs`와 같은 타입(`Record<string, StoredHandlerVariants>`)입니다. 지금 session의 `configs`가 이미 이 타입입니다.
 - `revision`은 탭이 `sessionStorage`에 두는 정수입니다. `handlerConfigs`가 바뀔 때마다 1씩 올립니다. 서버는 가진 사본보다 작은 revision의 요청은 무시합니다. 늦게 도착한 옛 요청이 새 상태를 덮지 않게 하려는 것입니다.
@@ -299,6 +300,7 @@ sequenceDiagram
 **8. 쿠키 동기화**
 
 - `endpoint`를 설정한 페이지는 `mocking_gui_sync`를 쓰지 않고, 남아 있으면 지웁니다. 판정 경로를 하나로 줄이기 위해서입니다.
+- 반대로 탭 session 없이 자기 패널 상태로 동작하는 페이지(`endpoint` 없음, mock 서버가 `whoami`에 답하지 않음)는 남아 있는 `mogu_tab`을 지웁니다. 서버가 `mogu_tab`을 `mocking_gui_sync`보다 먼저 읽으므로, 남겨 두면 아무도 갱신하지 않는 사본으로 계속 렌더됩니다.
 - `endpoint`를 설정하지 않은 페이지도 같은 "미리 써 두기" 원칙으로 고칩니다. 지금은 `visibilitychange`에서만 다시 쓰는데, 창이 포커스를 받을 때(`focus`)도 다시 쓰게 합니다. 이 수정은 이 ADR과 별개로 먼저 넣습니다.
 
 ---
@@ -403,4 +405,4 @@ sequenceDiagram
 
 ## 가장 먼저 할 일
 
-화면이 있는 Chrome·Firefox·Safari에서 창 두 개를 나란히 띄우고, B 창을 클릭한 뒤 A 창을 클릭해 A를 새로고침했을 때 A의 상태로 렌더되는지 손으로 확인합니다. headless 점검에서는 `focus` 이벤트를 직접 보냈기 때문에, 실제 창 포커스로 쿠키가 바뀌는지가 남은 전제입니다. 확인되면 `feat/tab-session`을 PR로 올립니다.
+화면이 있는 Chrome·Firefox·Safari에서 창 두 개를 나란히 띄우고, B 창을 클릭한 뒤 A 창을 클릭해 A를 새로고침했을 때 A의 상태로 렌더되는지 손으로 확인합니다. headless 점검에서는 `focus` 이벤트를 직접 보냈기 때문에, 실제 창 포커스로 쿠키가 바뀌는지가 남은 전제입니다.

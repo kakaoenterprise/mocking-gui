@@ -255,6 +255,22 @@ describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
     expect(ready.at(-1)).toBe(true);
   });
 
+  it('removes a tab cookie left behind when the page runs on the sync cookie', async () => {
+    // The server reads `mogu_tab` before `mocking_gui_sync`: a leftover one would
+    // keep the server render on a copy this page no longer updates.
+    const leftover = 'mogu_tab=22222222-2222-4222-8222-222222222222.4; path=/';
+
+    document.cookie = leftover;
+    probeAnswer = Promise.resolve({ id: null, mounted: false });
+    await mount({ mocks, experimental: { session: { endpoint: '/mogu' } } });
+    expect(hasCookie('mogu_tab')).toBe(false);
+
+    await act(async () => root?.unmount());
+    document.cookie = leftover;
+    await mount({ mocks });
+    expect(hasCookie('mogu_tab')).toBe(false);
+  });
+
   it('leaves a page without an endpoint on the sync cookie', async () => {
     await mount({ mocks });
 

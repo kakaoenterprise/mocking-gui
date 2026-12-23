@@ -126,13 +126,23 @@ const cloneConfigs = (
 
 const isHandlerType = (value: unknown): value is HandlerType => HANDLER_TYPES.includes(value);
 
-const parseStoredConfig = (key: string, value: unknown): StoredHandlerVariants => {
+const isUsableDelay = (delay: unknown): delay is NonNullable<StoredHandlerVariants['delay']> =>
+  delay === 'real' ||
+  delay === 'infinite' ||
+  (typeof delay === 'number' && Number.isFinite(delay) && delay >= 0);
+
+const parseStoredConfig = (
+  key: string,
+  value: unknown,
+  { dropUnusableDelay = false }: { dropUnusableDelay?: boolean } = {},
+): StoredHandlerVariants => {
   const invalid = (detail: string) =>
     new ControlError(400, 'invalid_body', `configs["${key}"]: ${detail}`);
 
   if (!isRecord(value)) throw invalid('must be an object.');
 
-  const { active, type, variant, delay } = value;
+  const { active, type, variant } = value;
+  const delay = dropUnusableDelay && !isUsableDelay(value.delay) ? undefined : value.delay;
   if (typeof active !== 'boolean') throw invalid('"active" must be a boolean.');
   if (type !== null && !isHandlerType(type)) {
     throw invalid('"type" must be "Manual", "Auto", "Swagger" or null.');
@@ -140,12 +150,7 @@ const parseStoredConfig = (key: string, value: unknown): StoredHandlerVariants =
   if (variant !== undefined && typeof variant !== 'string') {
     throw invalid('"variant" must be a string.');
   }
-  if (
-    delay !== undefined &&
-    delay !== 'real' &&
-    delay !== 'infinite' &&
-    !(typeof delay === 'number' && Number.isFinite(delay) && delay >= 0)
-  ) {
+  if (delay !== undefined && !isUsableDelay(delay)) {
     throw invalid('"delay" must be a non-negative number, "real" or "infinite".');
   }
 
@@ -161,6 +166,10 @@ const parseStoredConfig = (key: string, value: unknown): StoredHandlerVariants =
  * Validates the `configs` of a tab session. Unlike `parseConfigs`, a key the
  * server does not know is kept: the tab's panel may hold Swagger handlers or
  * handlers an older build had, and the server's copy only has to match the tab.
+ * A delay that cannot be used is dropped rather than refused: the panel's input
+ * lets one through (`-5`; `Infinity` arrives as `null`), the tab's worker does
+ * not wait for it either, and the tab sends its state as a beacon, so it would
+ * never learn that the whole state was turned down.
  */
 export const parseTabConfigs = (value: unknown): Record<string, StoredHandlerVariants> => {
   if (!isRecord(value)) {
@@ -171,7 +180,10 @@ export const parseTabConfigs = (value: unknown): Record<string, StoredHandlerVar
     );
   }
   return Object.fromEntries(
-    Object.entries(value).map(([key, config]) => [key, parseStoredConfig(key, config)]),
+    Object.entries(value).map(([key, config]) => [
+      key,
+      parseStoredConfig(key, config, { dropUnusableDelay: true }),
+    ]),
   );
 };
 
