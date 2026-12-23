@@ -1,5 +1,5 @@
 ---
-version: 1.4.0
+version: 1.5.0
 name: 'ADR-0018: 서버 렌더 앱에서 패널 상태를 탭 session으로 저장소에 둔다 (experimental)'
 type: adr
 status: proposed
@@ -193,6 +193,36 @@ Firefox에서 `keepalive` fetch를 보내고 50ms 뒤에 새로고침하면 10/1
 - revision이 되돌아간 원인: 탭 ID는 문서의 메모리에도 있지만 revision은 `sessionStorage`에만 있었습니다. 저장소가 지워지면 같은 ID로 0부터 다시 세고, 서버는 사본보다 작은 revision을 버립니다.
 - 리뷰가 지운 줄 여섯 곳(렌더 문맥 벗어나기, Swagger 읽기 제한 시간, 동기 `predicate`, 통과 handler, 재전송 제한 시간, 기다린 기록 지우기)은 지워도 테스트가 통과했습니다. 각각을 잡는 테스트를 더했고, 그 줄을 지우면 해당 테스트가 실패하는 것을 확인했습니다.
 
+**점검 8: 케이스 전수 실행(2026-12-23)에서 나온 항목**
+
+`d0c33f1`을 기준으로 저장소·제어 API, 인터셉터, 브라우저 쪽을 따로 나눠 예상 케이스를 모두 실행했습니다. 아래는 그중 탭 session과 브라우저 쪽 항목입니다. 조건은 두 가지입니다.
+
+- 브라우저 fixture: 라이브러리 소스를 esbuild로 묶은 페이지에 실제 MSW worker와 실제 `mountMockServer`를 붙인 로컬 서버. Chromium 161, Firefox 162, WebKit 27.2, WebKit 26.0. 케이스와 결과는 `agent-artifacts/workstreams/2026-12-21-pr50-review/verify/2026-12-23/round5/browser-sweep/`에 있습니다(커밋하지 않음).
+- 예제 앱: Next.js 16.3.5 `next start`(포트 3999)와 `next dev`(포트 3998), backend는 로컬 `127.0.0.1:4599`.
+
+| 확인한 것                                                                               | 고치기 전 (`d0c33f1`)                                                      | 고친 뒤                                                          |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| 탭 session 페이지에서 서버가 204·304로 답한 `RSC: 1` 요청                               | Chromium·Firefox·WebKit 27.2에서 `TypeError` (WebKit 26.0은 통과)          | 네 브라우저 모두 204·304 그대로                                  |
+| 같은 페이지에서 `redirect: 'manual'`을 준 `RSC: 1` 요청                                 | Chromium·Firefox·WebKit 27.2에서 `TypeError`                               | 네 브라우저 모두 헤더 없는 요청과 같은 `opaqueredirect`          |
+| 에이전트 session 안의 잠긴 패널에서 variant select와 method 필터 select를 마우스로 누름 | 네 브라우저 모두 목록이 열리고 store가 바뀜                                | 네 브라우저 모두 열리지 않음                                     |
+| 지워진 session의 `mogu_session` 쿠키를 가진 채 페이지를 로드하고 mock 대상 url을 fetch  | 네 브라우저 모두 실제 backend의 200, 탭 session 시작                       | 네 브라우저 모두 `404 unknown_session`                           |
+| `Host`를 바꾸고 `X-Forwarded-Host`를 주지 않는 프록시 뒤의 페이지 (fixture가 흉내 냄)   | `whoami` 200, 상태 POST 2건 403, `mocking_gui_sync` 없음, 경고 0건         | `whoami` POST 403 → GET 200, 경고 1건, `mocking_gui_sync`로 동작 |
+| `endpoint: 'mogu'`인 페이지를 `/shop/items/1`에서 로드                                  | `whoami`가 `/shop/items/mogu/__mogu/whoami`로 나가 404, 쿠키 동기화로 동작 | `/mogu/__mogu/whoami`, 탭 session                                |
+| 저장소의 revision이 16자리 이상 (단위 테스트)                                           | 서버가 읽지 못하는 `mogu_tab` 쿠키                                         | 0부터 다시 셈                                                    |
+| 탭 session 중에 `endpoint`를 뺀 config로 다시 렌더 (단위 테스트)                        | 다음 변경까지 `mocking_gui_sync` 없음                                      | 그 자리에서 다시 씀                                              |
+| `next dev`에서 서버 쪽 파일을 고친 뒤 session 쿠키로 서버 렌더                          | 실제 backend 응답                                                          | mock 응답, `handlers.ts`를 고치면 고친 응답                      |
+
+- 204·304가 깨진 원인: 페이지가 자기 worker를 거쳐 받은 204 응답에는 빈 stream이 달려 있고, msw는 그 stream을 worker로 넘기며, worker의 `new Response(stream, { status: 204 })`가 던집니다. 본문을 가질 수 없는 상태(204, 205, 304)는 본문 없이 다시 만들어 돌려줍니다.
+- select가 열린 원인: Radix Select는 `pointerdown`에서 열리고, 브라우저는 `fieldset`이 비활성화한 버튼에도 `pointerdown`을 보내며, 목록은 `fieldset` 밖에 그려집니다. 잠금 여부를 context로 내려 select 자체를 비활성화했습니다.
+- 지워진 session: `whoami`가 `known: false`로 답한 id를 페이지가 "session 없음"으로 읽었습니다. 서버 렌더는 같은 쿠키에 `unknown_session`으로 답하므로(ADR-0017 Open Question 6) 페이지도 그 id를 유지해 같은 답을 받게 했습니다.
+- 프록시: same-origin GET에는 `Origin`이 없어 통과하고, 상태를 올리는 POST에만 `Origin`이 실려 거절됩니다. 페이지는 GET 하나로 탭 session을 켜고 `mocking_gui_sync`를 지운 뒤였습니다. `whoami`를 POST로 물어 같은 origin 규칙을 미리 받게 했습니다. 실제 nginx와 Next 조합으로는 돌리지 않았습니다.
+- `next dev`: Next.js 16.3.5는 서버 쪽 hot reload마다 처음 본 `fetch`를 `globalThis.fetch`에 다시 넣어(`resetFetch`) MSW의 patch를 지웁니다. ADR-0017 Consequences에 적었습니다.
+- 고친 뒤 fixture 전체: 모드 선택·전송·헤더 handler 69건과 에이전트 session·패널 잠금 44건을 네 브라우저에서, 큰 상태·프록시·iframe 7건을 세 브라우저에서 실행했습니다. 통과하지 않은 것은 두 가지입니다.
+  - Firefox의 redirect 2건(redirect된 `RSC: 1` GET, 303으로 끝나는 `Next-Action` POST)이 60초 안에 끝나지 않았습니다. `endpoint` 옵션이 없는 페이지에서도 같아(Playwright Firefox 144, 162) 이 문서의 변경과 무관합니다. 점검 6의 Firefox 항목과 같은 현상으로 보이며 `main`에서는 확인하지 않았습니다.
+  - 같은 프록시 뒤의 에이전트 session 페이지는 mock 대상 요청이 `403 cross_origin`으로 보입니다. origin 규칙(ADR-0017 결정 7)대로이고, 조용히 패널 상태로 답하는 것보다 드러나는 쪽을 두었습니다.
+- 예제 앱 시나리오 8종(행 토글, 일괄 제어, Swagger handler, server action, 복제 탭, session 붙이기·떼기, 새로고침 이동, variant와 delay)은 `next start`와 `next dev` 각각 세 브라우저에서 24/24였습니다.
+- 실행하지 않은 것: 화면이 있는 브라우저에서의 실제 창 포커스·탭 숨김·bfcache 복원, `ReadableStream` 요청 본문, 실제 nginx 뒤의 Next.
+
 ---
 
 ## 결정
@@ -320,7 +350,7 @@ sequenceDiagram
 **8. 쿠키 동기화**
 
 - `endpoint`를 설정한 페이지는 `mocking_gui_sync`를 쓰지 않고, 남아 있으면 지웁니다. 판정 경로를 하나로 줄이기 위해서입니다.
-- 반대로 탭 session 없이 자기 패널 상태로 동작하는 페이지(`endpoint` 없음, mock 서버가 `whoami`에 답하지 않음)는 남아 있는 `mogu_tab`을 지웁니다. 서버가 `mogu_tab`을 `mocking_gui_sync`보다 먼저 읽으므로, 남겨 두면 아무도 갱신하지 않는 사본으로 계속 렌더됩니다.
+- 반대로 탭 session 없이 자기 패널 상태로 동작하는 페이지(`endpoint` 없음, mock 서버가 `whoami`에 답하지 않거나 페이지의 origin을 거절함)는 남아 있는 `mogu_tab`을 지웁니다. 열려 있는 동안 탭 session에서 빠진 페이지는 `mocking_gui_sync`를 그 자리에서 다시 씁니다(점검 8). 서버가 `mogu_tab`을 `mocking_gui_sync`보다 먼저 읽으므로, 남겨 두면 아무도 갱신하지 않는 사본으로 계속 렌더됩니다.
 - `endpoint`를 설정하지 않은 페이지도 같은 "미리 써 두기" 원칙으로 고칩니다. 지금은 `visibilitychange`에서만 다시 쓰는데, 창이 포커스를 받을 때(`focus`)도 다시 쓰게 합니다. 이 수정은 이 ADR과 별개로 먼저 넣습니다.
 
 ---
@@ -377,7 +407,7 @@ sequenceDiagram
 **2. 브라우저: 올리기와 탭 ID 싣기 (구현)**
 
 - 위치: `utils/browser/tabSession.ts`, `hooks/useSetupMockingGUIWorker.ts`, `utils/browser/session.ts`(탭 ID 재발급 알림).
-- 동작: `endpoint`가 있고, mock 서버가 `whoami`에 답했고, 에이전트 session이 아닐 때만 켜집니다. revision은 sessionStorage `MOCKING_GUI_TAB_REVISION`과 문서의 메모리 양쪽에 두고 큰 쪽을 씁니다(점검 7). 탭 session이 켜진 페이지는 `mocking_gui_sync`를 쓰지 않고 지웁니다. Next 요청 헤더 handler는 mock handler 뒤에 둡니다.
+- 동작: `endpoint`가 있고, mock 서버가 `whoami`(POST, 점검 8)에 답했고, 에이전트 session이 아닐 때만 켜집니다. revision은 sessionStorage `MOCKING_GUI_TAB_REVISION`과 문서의 메모리 양쪽에 두고 큰 쪽을 씁니다(점검 7). 탭 session이 켜진 페이지는 `mocking_gui_sync`를 쓰지 않고 지웁니다. Next 요청 헤더 handler는 mock handler 뒤에 둡니다.
 - 남는 것: 새 탭과 세션 복원의 첫 문서 요청은 마지막 탭의 ID로 렌더됩니다.
 
 **3. 서버: 판정 순서와 대기 (구현)**
