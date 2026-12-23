@@ -249,6 +249,37 @@ describe('useSetupMockingGUIWorker — tab session (ADR-0018)', () => {
     );
   });
 
+  it('lets them through before the first one is sent when the endpoint is set after mount, too', async () => {
+    const { default: useSetupMockingGUIWorker } = await import('./useSetupMockingGUIWorker');
+    const Boundary = ({ config }: { config: MockingConfig }) => {
+      ready.push(useSetupMockingGUIWorker(config).isReady);
+      return null;
+    };
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root?.render(<Boundary config={{ mocks }} />);
+    });
+    expect(ready.at(-1)).toBe(true);
+    expect(tabBeacon).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root?.render(
+        <Boundary config={{ mocks, experimental: { session: { endpoint: '/mogu' } } }} />,
+      );
+    });
+
+    const withPassthrough = resetHandlers.mock.calls.findIndex(handlers =>
+      handlers.some(
+        handler => (handler as { info?: { path?: unknown } }).info?.path === '/mogu/__mogu/*',
+      ),
+    );
+    expect(withPassthrough).toBeGreaterThanOrEqual(0);
+    expect(tabSends()).toHaveLength(1);
+    expect(tabBeacon.mock.invocationCallOrder[0]).toBeGreaterThan(
+      resetHandlers.mock.invocationCallOrder[withPassthrough],
+    );
+  });
+
   it('does not start a tab session inside an agent session', async () => {
     probeAnswer = Promise.resolve(inSession);
 

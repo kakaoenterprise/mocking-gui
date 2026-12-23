@@ -91,6 +91,10 @@ beforeEach(() => {
 afterEach(() => {
   started.splice(0).forEach(stop => stop());
   vi.unstubAllGlobals();
+  // Here rather than in a `finally`: a test that times out never reaches its own.
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  fetchSpy.mockImplementation(async () => new Response(null, { status: 200 }));
 });
 
 describe('startTabSession', () => {
@@ -162,6 +166,19 @@ describe('startTabSession', () => {
     expect(cookieValue('mogu_tab')).toBe(`${module.tabId}.4`);
     // Written back, so a reload continues from it.
     expect(window.sessionStorage.getItem('MOCKING_GUI_TAB_REVISION')).toBe('4');
+    stop();
+  });
+
+  it('writes the revision back after sessionStorage was cleared, so a reload without a change continues it too', async () => {
+    const module = await loadModules();
+    const stop = start(module);
+    notify();
+    notify();
+    window.sessionStorage.clear();
+
+    window.dispatchEvent(new Event('focus'));
+
+    expect(window.sessionStorage.getItem('MOCKING_GUI_TAB_REVISION')).toBe('2');
     stop();
   });
 
@@ -377,8 +394,6 @@ describe('createTabHeaderHandler', () => {
       ]);
       stop();
     } finally {
-      timeout.mockRestore();
-      fetchSpy.mockImplementation(async () => new Response(null, { status: 200 }));
       vi.useRealTimers();
     }
   });

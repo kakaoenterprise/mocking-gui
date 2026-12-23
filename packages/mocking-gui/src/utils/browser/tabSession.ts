@@ -23,9 +23,10 @@ import type { StoredHandlerVariants } from '@mocking-gui-types/handler';
  *   one written in `beforeunload` misses a Chromium reload (ADR-0018, check 1).
  * - The worker adds `x-mogu-tab` to the app's own Next.js requests, so a tab in
  *   the background is rendered with its own state too (not in a browser that
- *   cannot hand a response stream to its worker: there the cookie names the tab). The server can lose its
- *   copy without the tab knowing (a restart, the 30 minute expiry), so the state
- *   is sent again before such a request once the last send is `TAB_RESEND_MS` old.
+ *   cannot hand a response stream to its worker: there the cookie names the
+ *   tab). The server can lose its copy without the tab knowing (a restart, the
+ *   30 minute expiry), so the state is sent again before such a request once
+ *   the last send is `TAB_RESEND_MS` old.
  *
  * The tab keeps the original state; the server's copy only follows it.
  */
@@ -58,6 +59,15 @@ export const readTabRevision = (): number => {
   const raw = readStorageItem(tabStorage(), SESSION_STORAGE_KEY.MOCKING_GUI_TAB_REVISION);
   const value = Number(raw);
   const stored = raw !== null && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  if (stored < countedRevision) {
+    // The storage was cleared: put the revision back, so a reload continues it
+    // even when no change comes first (the tab ID can come back the same way).
+    writeStorageItem(
+      tabStorage(),
+      SESSION_STORAGE_KEY.MOCKING_GUI_TAB_REVISION,
+      String(countedRevision),
+    );
+  }
   countedRevision = Math.max(countedRevision, stored);
   return countedRevision;
 };

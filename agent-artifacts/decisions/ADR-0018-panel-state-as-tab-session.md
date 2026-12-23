@@ -273,7 +273,7 @@ sequenceDiagram
   - 페이지가 mock 서버로 보내는 자기 요청(`<endpoint>/__mogu/*`)은 통과시키는 handler를 따로 둡니다. beacon에는 `msw/passthrough` 표시를 붙일 수 없어, 없으면 worker가 매번 unhandled로 알리고 `onUnhandledRequest: 'error'`인 앱에서는 상태가 서버에 닿지 않습니다. `whoami`는 handler가 설치되기 전에 나가므로 `bypass`로 표시합니다.
   - 서버가 redirect한 GET(미들웨어 redirect)은 다시 보낸 응답으로 답하지 않고, 원래 요청을 worker가 직접 보내게 둡니다. 이 요청에는 헤더가 없어 쿠키로 처리됩니다(점검 6).
   - 응답 stream을 worker로 넘기지 못하는 브라우저(WebKit 26.0)에서는 요청을 다시 보내지 않습니다. msw가 그 응답을 끝까지 읽은 뒤에야 페이지에 주므로 스트리밍되는 페이지가 한꺼번에 나타나기 때문입니다. 판정은 msw와 같은 방법(`MessageChannel`로 `ReadableStream`을 넘겨 봄)으로 하고, 이 요청도 쿠키로 처리됩니다. 재전송(5초)은 그대로 먼저 합니다(점검 7).
-  - 탭의 revision은 `sessionStorage`와 문서의 메모리 양쪽에 두고 큰 쪽을 씁니다. 페이지가 저장소를 지워도 같은 탭 ID로 revision이 되돌아가지 않습니다(점검 7).
+  - 탭의 revision은 `sessionStorage`와 문서의 메모리 양쪽에 두고 큰 쪽을 씁니다. 페이지가 저장소를 지워도 같은 탭 ID로 revision이 되돌아가지 않고, 다음에 읽을 때 저장소에 다시 써서 변경 없이 새로고침해도 이어집니다(점검 7).
   - 탭 session은 worker에 handler를 설치한 뒤에 시작합니다. 첫 beacon이 통과 handler보다 먼저 나가지 않게 하기 위해서입니다.
   - worker가 아직 페이지를 제어하지 않는 순간의 요청은 헤더 없이 쿠키로 처리됩니다.
   - Next 밖의 프레임워크는 이 헤더 규칙이 맞지 않으므로 쿠키만 씁니다(ADR-0017 Open Question 5).
@@ -377,7 +377,7 @@ sequenceDiagram
 **2. 브라우저: 올리기와 탭 ID 싣기 (구현)**
 
 - 위치: `utils/browser/tabSession.ts`, `hooks/useSetupMockingGUIWorker.ts`, `utils/browser/session.ts`(탭 ID 재발급 알림).
-- 동작: `endpoint`가 있고 에이전트 session이 아닐 때만 켜집니다. revision은 sessionStorage `MOCKING_GUI_TAB_REVISION`에 둡니다. `endpoint`가 있으면 `mocking_gui_sync`를 쓰지 않고 지웁니다. Next 요청 헤더 handler는 mock handler 뒤에 둡니다.
+- 동작: `endpoint`가 있고, mock 서버가 `whoami`에 답했고, 에이전트 session이 아닐 때만 켜집니다. revision은 sessionStorage `MOCKING_GUI_TAB_REVISION`과 문서의 메모리 양쪽에 두고 큰 쪽을 씁니다(점검 7). 탭 session이 켜진 페이지는 `mocking_gui_sync`를 쓰지 않고 지웁니다. Next 요청 헤더 handler는 mock handler 뒤에 둡니다.
 - 남는 것: 새 탭과 세션 복원의 첫 문서 요청은 마지막 탭의 ID로 렌더됩니다.
 
 **3. 서버: 판정 순서와 대기 (구현)**
