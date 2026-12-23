@@ -1,4 +1,4 @@
-import { bypass, http } from 'msw';
+import { bypass, http, HttpHandler, passthrough } from 'msw';
 
 import { SESSION_STORAGE_KEY } from '@constants/key';
 
@@ -6,11 +6,10 @@ import { clearSyncCookies, getCookie } from './cookie';
 import { getSessionId, subscribeSessionId } from './session';
 import { readStorageItem, resolveWebStorage, writeStorageItem } from './webStorage';
 import { formatTabRef, parseTabRef } from '../../api/standalone/tabRef';
-import { TAB_COOKIE, TAB_HEADER, TABS_PATH } from '../../api/standalone/types';
+import { CONTROL_PREFIX, TAB_COOKIE, TAB_HEADER, TABS_PATH } from '../../api/standalone/types';
 
 import type { TabRef } from '../../api/standalone/types';
 import type { StoredHandlerVariants } from '@mocking-gui-types/handler';
-import type { HttpHandler } from 'msw';
 
 /**
  * Tab session (ADR-0018). In a page that sets `experimental.session.endpoint`,
@@ -190,34 +189,66 @@ const isOwnNextRequest = (request: Request): boolean => {
 };
 
 /**
- * Worker handler that adds `x-mogu-tab` to the app's own Next.js requests. It
- * matches only those: a handler that matches a request counts as handling it for
- * MSW, even without a response, so a catch-all here would silence the worker's
- * `onUnhandledRequest` for every request. Put it after the mock handlers.
+ * Matches the app's own Next.js requests and nothing else. A handler that
+ * matches a request counts as handling it for MSW, even without a response, so
+ * a catch-all here would silence the worker's `onUnhandledRequest` for every
+ * request. Written as a subclass: `http.all` takes a predicate function only
+ * from msw 2.11, and the package supports msw from 2.8.
+ */
+class TabHeaderHandler extends HttpHandler {
+  // A plain boolean on purpose: msw before 2.11 reads the result without awaiting
+  // it, so a promise would match every request. Later versions type it as a
+  // promise and await it, which a boolean satisfies at run time.
+  predicate(args: { request: Request }): Promise<boolean> {
+    return isOwnNextRequest(args.request) as unknown as Promise<boolean>;
+  }
+}
+
+/**
+ * Worker handler that lets the page's own calls to the app's mock server
+ * through. The tab's state goes as a beacon, which cannot carry the
+ * `msw/passthrough` mark: without a handler the worker reports each one as
+ * unhandled, and a worker started with `onUnhandledRequest: 'error'` would
+ * answer it with a 500 of its own, so the state would never reach the server.
+ */
+export const createMockServerPassthroughHandler = (endpoint: string): HttpHandler =>
+  http.all(`${trimEndpoint(endpoint)}${CONTROL_PREFIX}/*`, () => passthrough());
+
+/**
+ * Worker handler that adds `x-mogu-tab` to the app's own Next.js requests.
+ * Put it after the mock handlers.
  */
 export const createTabHeaderHandler = (): HttpHandler =>
-  http.all(
-    ({ request }) => isOwnNextRequest(request),
-    async ({ request }) => {
-      await resendIfStale();
-      const ref = currentTabRef();
-      if (!ref) return undefined;
+  new TabHeaderHandler(/.+/, /.*/, async ({ request }) => {
+    await resendIfStale();
+    const ref = currentTabRef();
+    if (!ref) return undefined;
 
-      const headers = new Headers(request.headers);
-      headers.set(TAB_HEADER, formatTabRef(ref));
-      const response = await fetch(bypass(request, { headers }));
+    const headers = new Headers(request.headers);
+    headers.set(TAB_HEADER, formatTabRef(ref));
+    let response: Response;
+    try {
+      response = await fetch(bypass(request, { headers }));
+    } catch {
+      // The server is down or the request was cancelled. Without a response the
+      // worker sends the original request, which fails the way it would without
+      // this handler; a throw here would turn into a 500 the worker makes up.
+      return undefined;
+    }
 
-      // The page gets a response the worker builds, and such a response is never
-      // `redirected`. Next.js reads that flag to move the address to where a
-      // redirected navigation ended (a middleware redirect). So a redirected GET
-      // is not answered from here: without a response the worker sends the
-      // original request itself and the page gets the network's own response. That
-      // request carries no header, so its render is named by the `mogu_tab` cookie.
-      // A request with a body (a server action) is not sent a second time.
-      if (response.redirected && request.method === 'GET') return undefined;
-      return response;
-    },
-  );
+    // The page gets a response the worker builds, and such a response is never
+    // `redirected`. Next.js reads that flag to move the address to where a
+    // redirected navigation ended (a middleware redirect). So a redirected GET
+    // is not answered from here: without a response the worker sends the
+    // original request itself and the page gets the network's own response. That
+    // request carries no header, so its render is named by the `mogu_tab` cookie.
+    // A request with a body (a server action) is not sent a second time.
+    if (response.redirected && request.method === 'GET') {
+      void response.body?.cancel().catch(() => undefined);
+      return undefined;
+    }
+    return response;
+  });
 
 export interface TabSessionOptions {
   /** `experimental.session.endpoint` of the page. */

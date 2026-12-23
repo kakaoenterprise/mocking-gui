@@ -227,7 +227,7 @@ export async function register() {
 - When `context` throws, the request goes to the real backend and the first such failure of the process is logged with `console.warn`, naming the request and the reason.
 - A static or ISR page (`export const revalidate = …`) that fetches a url a handler matches still reads `context` while it is regenerated, and Next.js fails that render when `headers()` is called ("Page changed from static to dynamic at runtime"): the page keeps its old HTML. Make such a page dynamic while you mock it.
 - On a Node server you run yourself (Express, a custom server), wrap the request handling instead and leave `context` out: `withMockingContext(contextFromHeaders(req.headers), () => handle(req, res))`.
-- Swagger sources are read when the server starts, with a 5 s limit each so a document that does not answer cannot hold up the start. A source that failed is read again by the first backend request sent 10 s or more after the last try, until it loads.
+- Swagger sources are read when the server starts. The start waits at most 5 s for them; a document that answers later is taken in when it arrives. A source that failed is read again by a backend request 10 s after the failure, then after twice as long each time, up to 5 minutes, and the failure is logged once per source.
 - `msw/node` is loaded from the dependencies of the working directory. Pass `setupServer` yourself when `msw` is installed somewhere else.
 - Node.js only (22.3 or later). Edge runtimes are not supported.
 
@@ -319,7 +319,8 @@ Limits:
 
 - The first render after the server restarts or the tab session expired uses the defaults. A tab that only navigates inside the page gets its state back with the first Next.js request sent more than 5 s after its last send.
 - A page transition the server redirects (a middleware redirect) is sent without `x-mogu-tab` and named by the cookie, so in a background tab that one render uses the state of the tab the user saw last. A response built by the worker is never `redirected`, and Next.js needs that flag to move the address.
-- With the tab session on, the worker's `onUnhandledRequest` still sees every request no handler matches.
+- With the tab session on, the worker's `onUnhandledRequest` still sees every request no handler matches. The page's own calls to `<endpoint>/__mogu/…` are let through and not reported.
+- Cookies are shared by every port of a host. Two apps on `localhost` that both use the library take turns with `mogu_tab` and `mocking_gui_sync`: each rewrites its own cookie on its next load, focus, show or change.
 - The first document request of a new tab, a restored session or a reopened tab carries the id of the tab the user saw last, so that first render uses that tab's state.
 - A reload clicked in an inactive window may reach the server before the window's focus rewrote the cookie.
 - Code that changes the panel state and calls `location.reload()` in the same task can render the previous state in Chromium. A reload the user starts after a change is not affected.

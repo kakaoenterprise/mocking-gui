@@ -83,6 +83,18 @@ const storage = (): AsyncLocalStorage<MockingRequestContext> => {
 };
 
 /**
+ * Captures the async context of the caller and returns a function that runs
+ * its argument there. Captured outside any request (at server start), it lets
+ * work that is started from inside a render, such as reading a Swagger document
+ * again, run outside that render: a framework that tracks the fetches of a
+ * render through async context (Next.js) then does not count it as the page's.
+ */
+export const leaveAsyncContext = (): (<T>(fn: () => T) => T) => {
+  const snapshot = loadAsyncHooks().AsyncLocalStorage.snapshot();
+  return fn => snapshot(fn);
+};
+
+/**
  * Runs `fn` with the context of one browser request. Wrap the whole request
  * handling of a Node server with it (an Express middleware, a custom server):
  * every backend request sent while `fn` runs is answered for that browser

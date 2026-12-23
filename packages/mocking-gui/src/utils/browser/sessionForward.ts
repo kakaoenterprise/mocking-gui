@@ -44,11 +44,16 @@ export const probeSession = async (
 ): Promise<SessionProbe> => {
   const url = `${trimEndpoint(endpoint)}${WHOAMI_PATH}`;
   try {
-    const response = await fetch(url, {
-      headers: { accept: 'application/json' },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    // Marked with `bypass`: the page asks before any handler is installed, and
+    // an unmarked request would be an unhandled one for the page's own worker
+    // (a warning, or a 500 in place of the answer with `onUnhandledRequest: 'error'`).
+    const response = await fetch(
+      bypass(new URL(url, globalThis.location?.href ?? 'http://localhost').href, {
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+      }),
+      { signal: AbortSignal.timeout(timeoutMs) },
+    );
     if (!response.ok) return { id: null, mounted: false };
     const body = (await response.json()) as { id?: unknown; known?: unknown };
     if (typeof body.known !== 'boolean') return { id: null, mounted: false };

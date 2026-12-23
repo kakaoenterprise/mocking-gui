@@ -112,9 +112,9 @@ const tabBeacon = vi.fn((_url: string, _data?: BodyInit | null) => true);
 const tabSends = () => tabBeacon.mock.calls.filter(([url]) => url.includes('/__mogu/tabs/'));
 const hasCookie = (name: string) =>
   document.cookie.split('; ').some(pair => pair.startsWith(`${name}=`));
-/** The tab header handler matches with a function (the app's own Next.js requests); mock handlers use paths. */
+/** The tab header handler is the only one built from its own class; mock handlers are plain `HttpHandler`s. */
 const isTabHeaderHandler = (handler: unknown) =>
-  typeof (handler as { info?: { path?: unknown } }).info?.path === 'function';
+  (handler as { constructor?: { name?: string } }).constructor?.name === 'TabHeaderHandler';
 
 describe('useSetupMockingGUIWorker — session mode', () => {
   it('does not ask for a session when the option is not set', async () => {

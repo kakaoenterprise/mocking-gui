@@ -205,6 +205,22 @@ describe('startTabSession', () => {
   });
 });
 
+describe('createMockServerPassthroughHandler', () => {
+  it('lets the page’s own calls to the mock server through, so the worker does not report them', async () => {
+    const module = await loadModules();
+    const handler = module.createMockServerPassthroughHandler('/mogu/');
+    const run = (request: Request) => handler.run({ request, requestId: 'test' });
+
+    // A beacon cannot carry the `msw/passthrough` mark, so it needs a handler of its own.
+    const beacon = await run(
+      new Request('http://localhost:3000/mogu/__mogu/tabs/abc', { method: 'POST', body: '{}' }),
+    );
+    expect(beacon?.response?.headers.get('x-msw-intention')).toBe('passthrough');
+    expect(await run(new Request('http://localhost:3000/mogu/other'))).toBeNull();
+    expect(await run(new Request('http://localhost:3000/api/users'))).toBeNull();
+  });
+});
+
 describe('createTabHeaderHandler', () => {
   const nextRequest = (url: string, headers: Record<string, string>) =>
     new Request(url, { method: 'POST', headers, body: 'a=1' });
@@ -320,6 +336,43 @@ describe('createTabHeaderHandler', () => {
     );
 
     expect(response?.status).toBe(200);
+  });
+
+  it('is built without a function predicate, which msw before 2.11 does not accept', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+
+    // The package supports msw ^2.8.0, where `http.all(fn, …)` throws when the handler is created.
+    expect(typeof (handler.info as { path: unknown }).path).not.toBe('function');
+  });
+
+  it('lets the request through when the forward fails, instead of answering with an error', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+    fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    const response = await getResponse(
+      [handler],
+      new Request('http://localhost:3000/page?_rsc=1', { headers: { rsc: '1' } }),
+    );
+
+    expect(response).toBeUndefined();
+  });
+
+  it('releases the response it does not use when a redirected navigation is let through', async () => {
+    const module = await loadModules();
+    const handler = module.createTabHeaderHandler();
+    const redirected = new Response('payload of /to', { status: 200 });
+    Object.defineProperty(redirected, 'redirected', { value: true });
+    const cancel = vi.spyOn(redirected.body as ReadableStream, 'cancel');
+    fetchSpy.mockResolvedValueOnce(redirected);
+
+    await getResponse(
+      [handler],
+      new Request('http://localhost:3000/from?_rsc=1', { headers: { rsc: '1' } }),
+    );
+
+    expect(cancel).toHaveBeenCalled();
   });
 
   it('leaves other requests to the next handler', async () => {

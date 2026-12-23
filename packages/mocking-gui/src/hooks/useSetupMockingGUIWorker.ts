@@ -5,6 +5,7 @@ import { setSsrSyncEnabled, syncStateToCookie } from '@utils/browser/cookie';
 import { ensureSessionIdentity } from '@utils/browser/session';
 import { createSessionForwardHandlers, probeSession } from '@utils/browser/sessionForward';
 import {
+  createMockServerPassthroughHandler,
   createTabHeaderHandler,
   removeTabCookie,
   startTabSession,
@@ -220,7 +221,9 @@ const useSetupMockingGUIWorker = (config: MockingConfig = {}) => {
         worker.resetHandlers(
           ...convertedMswHandlers,
           ...onDemandHandlers,
-          ...(tabSessionEndpoint ? [createTabHeaderHandler()] : []),
+          ...(tabSessionEndpoint
+            ? [createMockServerPassthroughHandler(tabSessionEndpoint), createTabHeaderHandler()]
+            : []),
         );
         setIsMockingReady(true);
       } catch (error) {

@@ -165,6 +165,16 @@ describe('probeSession', () => {
     expect(calls[0].url).toBe('http://app.test/mogu/__mogu/whoami');
   });
 
+  it('marks the request so the page’s worker lets it through without reporting it', async () => {
+    const calls = stubFetch(() => Response.json({ id: null, known: false }));
+
+    await probeSession('http://app.test/mogu');
+
+    // No handler is installed yet when the page asks; unmarked, a worker started
+    // with `onUnhandledRequest: 'error'` would answer 500 in place of the server.
+    expect(new Headers(calls[0].headers).get('accept')).toContain('msw/passthrough');
+  });
+
   it('has no id without a session or for a stale one, and tells when the server is not mounted', async () => {
     const noSession = { id: null, mounted: true };
     const notMounted = { id: null, mounted: false };

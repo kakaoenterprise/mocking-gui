@@ -493,7 +493,11 @@ export const createSessionStore = (
           set.add(waiter);
           revisionWaiters.set(id, set);
         });
-        if (!ready()) missedRevisions.set(id, { revision, at: now() });
+        if (!ready()) {
+          // Waits end in any order: keep the newest revision that was missed.
+          const missed = Math.max(revision, missedRevisions.get(id)?.revision ?? -1);
+          missedRevisions.set(id, { revision: missed, at: now() });
+        }
       }
 
       const session = current();

@@ -1,6 +1,7 @@
-import { getResponse, http, matchRequestUrl, passthrough } from 'msw';
+import { http, matchRequestUrl, passthrough } from 'msw';
 
-import { currentMockingContext } from './context';
+import { currentMockingContext, leaveAsyncContext } from './context';
+import { loadSwaggerSources } from './swaggerSources';
 import {
   COOKIE_KEY,
   getCookie,
@@ -10,11 +11,11 @@ import {
 import { convertToMswHandler } from '../../utils/handler/convertToMsw';
 import { toMswPath } from '../../utils/handler/pathParams';
 import { reconstructHandlerConfigsFromCookie } from '../../utils/server/state';
-import { loadSwaggerHandlers } from '../../utils/swagger/load';
 import { mergeHandlersWithSwagger } from '../../utils/swagger/merge';
 import { answerFromDecision, indexByKey } from '../standalone/decision';
 
 import type { MockingContextResolver, MockingRequestContext } from './context';
+import type { SwaggerSources } from './swaggerSources';
 import type { MockServer } from '../standalone/types';
 import type { HandlerConfigOption, MockingServerConfig } from '@mocking-gui-types/config';
 import type { HandlerState, StoredHandlerVariants } from '@mocking-gui-types/handler';
@@ -75,31 +76,11 @@ export interface InstalledMockingServer {
   close(): void;
 }
 
-type SwaggerSource = { configUrl: string; serverUrl?: string };
-
-/** Handlers of the Swagger sources that loaded, and the sources that did not. */
-interface SwaggerLoad {
-  handlers: HandlerState[];
-  failed: SwaggerSource[];
-}
-
 interface Installation extends InstalledMockingServer {
-  update(options: InstallMockingServerOptions, swagger: SwaggerLoad): void;
+  update(options: InstallMockingServerOptions, swagger: SwaggerSources): void;
+  /** Takes in a Swagger source that loaded after the installation, if `swagger` is still the current one. */
+  refresh(swagger: SwaggerSources): void;
 }
-
-/**
- * A Swagger document that does not answer must not hold up the server start:
- * `installMockingServer` is awaited in `instrumentation.ts`.
- */
-const SWAGGER_LOAD_TIMEOUT_MS = 5000;
-
-/**
- * How long after a failed load a source is read again. The interceptor is
- * installed once, so a document that was down when the server started (the
- * backend not up yet, no VPN) would otherwise stay out until a restart, while
- * the browser's panel reads it later and turns its handlers on.
- */
-const SWAGGER_RETRY_MS = 10_000;
 
 const getGlobal = () =>
   globalThis as unknown as { __MOCKING_GUI_INSTALLED_SERVER__?: Installation };
@@ -156,48 +137,38 @@ const createTargetFilter = (handlers: HandlerState[]): ((request: Request) => bo
   };
 };
 
-const loadSwaggerSources = async (
-  sources: readonly SwaggerSource[],
-  { quiet = false }: { quiet?: boolean } = {},
-): Promise<SwaggerLoad> => {
-  const loaded = await Promise.all(
-    sources.map(async source => {
-      try {
-        return await loadSwaggerHandlers(source.configUrl, source.serverUrl, {
-          signal: AbortSignal.timeout(SWAGGER_LOAD_TIMEOUT_MS),
-        });
-      } catch {
-        if (!quiet) {
-          console.warn(
-            `[MockingGUI Server] Failed to load swagger from ${source.configUrl}; ` +
-              'it is read again while the server runs.',
-          );
-        }
-        return null;
-      }
-    }),
-  );
-  return {
-    handlers: loaded.flatMap(handlers => handlers ?? []),
-    failed: sources.filter((_, index) => loaded[index] === null),
-  };
-};
-
 const mergeHandlers = (
   options: InstallMockingServerOptions,
   swaggerHandlers: HandlerState[],
 ): HandlerState[] =>
   mergeHandlersWithSwagger([...(options.mocks ?? [])] as HandlerConfigOption[], swaggerHandlers);
 
+/**
+ * The response of the first handler that answers, like MSW's `getResponse`. Run
+ * here because a path-only handler url needs `resolutionContext`, and
+ * `getResponse` takes one only from msw 2.10.5; the package supports msw from 2.8.
+ */
+const firstResponse = async (
+  handlers: RequestHandler[],
+  request: Request,
+  resolutionContext: { baseUrl: string },
+): Promise<Response | undefined> => {
+  const requestId = globalThis.crypto.randomUUID();
+  for (const handler of handlers) {
+    const result = await handler.run({ request, requestId, resolutionContext });
+    if (result?.response) return result.response;
+  }
+  return undefined;
+};
+
 const createInstallation = (
   setupServer: SetupServerFn,
   initialOptions: InstallMockingServerOptions,
-  initialSwagger: SwaggerLoad,
+  initialSwagger: SwaggerSources,
 ): Installation => {
   let options = initialOptions;
   let swagger = initialSwagger;
-  let swaggerTriedAt = Date.now();
-  let handlers = mergeHandlers(options, swagger.handlers);
+  let handlers = mergeHandlers(options, swagger.handlers());
   let byKey = indexByKey(handlers);
   let canAnswer = createTargetFilter(handlers);
   const cache = new Map<string, RequestHandler[]>();
@@ -239,23 +210,6 @@ const createInstallation = (
     defaults = null;
   };
 
-  /**
-   * Reads the Swagger sources that failed again, in the background, once the
-   * last try is `SWAGGER_RETRY_MS` old. Started by a backend request rather than
-   * a timer, so an idle server does nothing.
-   */
-  const retrySwagger = () => {
-    if (swagger.failed.length === 0 || Date.now() - swaggerTriedAt < SWAGGER_RETRY_MS) return;
-    swaggerTriedAt = Date.now();
-    const tried = swagger;
-    void loadSwaggerSources(tried.failed, { quiet: true }).then(result => {
-      // Installed again meanwhile (a dev server reload): that load is the current one.
-      if (swagger !== tried) return;
-      swagger = { handlers: [...tried.handlers, ...result.handlers], failed: result.failed };
-      if (result.handlers.length > 0) useHandlers(mergeHandlers(options, swagger.handlers));
-    });
-  };
-
   let warnedContext = false;
 
   /**
@@ -287,7 +241,9 @@ const createInstallation = (
   // different states never see each other's handlers.
   const server: SetupServer = setupServer(
     http.all('*', async ({ request }) => {
-      retrySwagger();
+      // A Swagger source that failed is read again in the background, started by a
+      // backend request rather than a timer, so an idle server does nothing.
+      swagger.retry();
 
       // Checked before the context: reading it is what a static render must not do.
       if (!canAnswer(request)) return passthrough();
@@ -320,11 +276,11 @@ const createInstallation = (
         // Built the way the tab's worker builds it, from the same panel state, so
         // the server render and the tab's own requests get the same answers.
         const configs = await options.sessions.readTab(context.tab);
-        const response = await getResponse(handlersForTab(configs), request, resolution);
+        const response = await firstResponse(handlersForTab(configs), request, resolution);
         return response ?? passthrough();
       }
 
-      const response = await getResponse(handlersFor(context.cookie), request, resolution);
+      const response = await firstResponse(handlersFor(context.cookie), request, resolution);
       return response ?? passthrough();
     }),
   );
@@ -334,8 +290,11 @@ const createInstallation = (
     update(nextOptions, nextSwagger) {
       options = nextOptions;
       swagger = nextSwagger;
-      swaggerTriedAt = Date.now();
-      useHandlers(mergeHandlers(options, swagger.handlers));
+      useHandlers(mergeHandlers(options, swagger.handlers()));
+    },
+    refresh(loaded) {
+      // Installed again meanwhile (a dev server reload): that load is the current one.
+      if (loaded === swagger) useHandlers(mergeHandlers(options, swagger.handlers()));
     },
     close() {
       server.close();
@@ -360,7 +319,12 @@ const createInstallation = (
 export const installMockingServer = async (
   options: InstallMockingServerOptions = {},
 ): Promise<InstalledMockingServer> => {
-  const swagger = await loadSwaggerSources(options.swagger ?? []);
+  const swagger: SwaggerSources = await loadSwaggerSources(options.swagger ?? [], {
+    onChange: () => getGlobal().__MOCKING_GUI_INSTALLED_SERVER__?.refresh(swagger),
+    // Called at server start, outside any request: reads started later, from
+    // inside a render's backend request, run here instead of in that render.
+    run: leaveAsyncContext(),
+  });
 
   const running = getGlobal().__MOCKING_GUI_INSTALLED_SERVER__;
   if (running) {

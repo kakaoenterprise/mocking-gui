@@ -171,6 +171,20 @@ describe('tab sessions — readTab', () => {
     warn.mockRestore();
   });
 
+  it('keeps the newest revision it waited for in vain, whichever wait ends last', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const server = createServer();
+    await Promise.all([
+      server.readTab({ id: TAB, revision: 5 }, { waitMs: 10 }),
+      server.readTab({ id: TAB, revision: 3 }, { waitMs: 40 }),
+    ]);
+
+    const startedAt = performance.now();
+    await server.readTab({ id: TAB, revision: 5 }, { waitMs: 1000 });
+    expect(performance.now() - startedAt).toBeLessThan(500);
+    warn.mockRestore();
+  });
+
   it('drops a tab session nobody used for 30 minutes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const server = createServer();

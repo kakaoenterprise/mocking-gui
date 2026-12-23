@@ -253,7 +253,8 @@ sequenceDiagram
 - **페이지 JS가 보내는 앱 서버 요청** (Next의 RSC 요청, server action, `router.refresh()`)
   - worker가 같은 origin 요청 가운데 `RSC: 1` 또는 `Next-Action` 헤더가 있는 것에 `x-mogu-tab: <탭 ID>.<revision>` 헤더를 붙여 다시 보냅니다.
   - 점검 2에서 세 브라우저 모두 동작했습니다. 이 헤더 덕분에 뒤에 있는 탭의 요청도 그 탭의 ID로 처리됩니다.
-  - 이 handler는 Next 요청에만 맞습니다. 모든 요청에 맞는 handler는 응답을 내지 않아도 MSW가 "처리됨"으로 보아, 앱의 `onUnhandledRequest`가 한 번도 불리지 않습니다.
+  - 이 handler는 Next 요청에만 맞습니다. 모든 요청에 맞는 handler는 응답을 내지 않아도 MSW가 "처리됨"으로 보아, 앱의 `onUnhandledRequest`가 한 번도 불리지 않습니다. `http.all`에 판정 함수를 넘기는 방법은 msw 2.11부터라, peer 범위(`^2.8.0`)에 맞춰 `HttpHandler`를 상속해 `predicate`를 바꿨습니다(2.8.0, 2.10.5, 2.11.0, 2.12.10에서 실행 확인).
+  - 페이지가 mock 서버로 보내는 자기 요청(`<endpoint>/__mogu/*`)은 통과시키는 handler를 따로 둡니다. beacon에는 `msw/passthrough` 표시를 붙일 수 없어, 없으면 worker가 매번 unhandled로 알리고 `onUnhandledRequest: 'error'`인 앱에서는 상태가 서버에 닿지 않습니다. `whoami`는 handler가 설치되기 전에 나가므로 `bypass`로 표시합니다.
   - 서버가 redirect한 GET(미들웨어 redirect)은 다시 보낸 응답으로 답하지 않고, 원래 요청을 worker가 직접 보내게 둡니다. 이 요청에는 헤더가 없어 쿠키로 처리됩니다(점검 6).
   - worker가 아직 페이지를 제어하지 않는 순간의 요청은 헤더 없이 쿠키로 처리됩니다.
   - Next 밖의 프레임워크는 이 헤더 규칙이 맞지 않으므로 쿠키만 씁니다(ADR-0017 Open Question 5).
@@ -331,6 +332,7 @@ sequenceDiagram
   - 탭 session은 한 서버 프로세스의 메모리에 있습니다. 프로세스가 여러 개인 배포에서는 쓸 수 없고, 그런 앱은 `endpoint`를 설정하지 않고 쿠키 동기화를 씁니다.
   - 서버 재시작이나 만료 직후의 첫 렌더는 기본 상태입니다. 새로고침 없이 페이지 안에서만 이동하면, 마지막 전송에서 5초가 지난 첫 Next 요청부터 탭의 상태로 돌아옵니다.
   - 서버가 redirect한 페이지 이동은 쿠키로 처리되므로, 뒤에 있는 탭에서는 그 렌더 한 번이 마지막으로 본 탭의 상태로 그려집니다.
+  - 쿠키는 같은 host의 모든 포트가 같이 씁니다. `localhost`의 다른 포트에서 이 라이브러리를 쓰는 앱이 있으면 `mogu_tab`과 `mocking_gui_sync`를 서로 지우거나 덮을 수 있고, 각 앱은 다음 로드·포커스·탭 표시·변경 때 자기 쿠키를 다시 씁니다.
   - 새 탭의 첫 문서 요청에는 마지막으로 사용자가 본 탭의 ID가 실립니다. 새 탭은 아직 자기 ID가 없기 때문입니다. 그래서 첫 화면만 그 탭의 상태로 그려지고, 이후 요청부터는 새 탭의 ID가 쓰입니다. 지금 쿠키 동기화에서도 같은 일이 생깁니다.
   - 브라우저 세션 복원과 닫은 탭 다시 열기도 첫 문서 요청에 마지막 탭의 ID가 실립니다.
 
