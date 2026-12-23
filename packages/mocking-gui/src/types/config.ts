@@ -89,6 +89,29 @@ export type MockingConfig = {
    * `mocking_gui_sync*` cookie left by an earlier version is removed.
    */
   ssrSync?: boolean;
+  /**
+   * @experimental Outside semver guarantees; may change or move in a minor release.
+   */
+  experimental?: {
+    /**
+     * Lets a mock session answer the requests of this page. `endpoint` is the path
+     * the app serves its mock server at (`mountMockServer`), e.g. `/mogu`. It is
+     * read like that function's `basePath`: `mogu` and `/mogu/` are `/mogu`, `/`
+     * and the empty string are the root.
+     *
+     * When the page carries a session (the `mogu_session` cookie or the
+     * `x-mogu-session` header), every request a handler matches is answered by
+     * that session on the server, the same one that answers server rendering. The
+     * panel state of the tab is then not used for answering.
+     *
+     * Without a session the page answers from its own panel as usual, but its
+     * server renders change source: when the mock server at `endpoint` answers,
+     * the tab sends its panel state there (a tab session, ADR-0018), the server
+     * renders each request with the state of the tab it comes from, and the
+     * shared `mocking_gui_sync` cookie is no longer written.
+     */
+    session?: { endpoint: string };
+  };
 };
 
 export type MockingServerConfig = {
@@ -98,7 +121,7 @@ export type MockingServerConfig = {
    */
 
   cookie?: string | null;
-} & Omit<MockingConfig, 'method' | 'url' | 'name' | 'ssrSync'>;
+} & Omit<MockingConfig, 'method' | 'url' | 'name' | 'ssrSync' | 'experimental'>;
 
 /** Handler Config Options */
 export interface HandlerConfigOption {
@@ -119,7 +142,9 @@ export interface HandlerConfigOption {
    * Function to dynamically generate the response
    * - Can generate response using request parameters, headers, etc.
    */
-  responseVariantsFn?: (info: HttpResolverInfo) => HandlerResponseVariant;
+  responseVariantsFn?: (
+    info: HttpResolverInfo,
+  ) => HandlerResponseVariant | Promise<HandlerResponseVariant>;
   delay?: number;
 }
 

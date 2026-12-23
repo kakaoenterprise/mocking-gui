@@ -9,9 +9,10 @@ import type { HandlerState } from '@mocking-gui-types/handler';
 export const loadSwaggerHandlers = async (
   configUrl: string,
   serverUrl?: string,
+  { signal, silent = false }: { signal?: AbortSignal; silent?: boolean } = {},
 ): Promise<HandlerState[]> => {
   try {
-    const res = await fetch(configUrl, { method: 'GET' });
+    const res = await fetch(configUrl, { method: 'GET', signal });
     // Error handling (e.g., 403 Forbidden, 404 Not Found, etc.)
     if (!res.ok) {
       const statusText = res.statusText || 'Unknown Error';
@@ -23,7 +24,10 @@ export const loadSwaggerHandlers = async (
     return convertSwaggerToHandlers(baseUrl, configJson);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    console.warn(`[MockingGUI] Failed to load swagger handlers from ${configUrl}: ${message}`);
+    // A caller that reads the document again and again reports the failure itself, once.
+    if (!silent) {
+      console.warn(`[MockingGUI] Failed to load swagger handlers from ${configUrl}: ${message}`);
+    }
     throw err;
   }
 };

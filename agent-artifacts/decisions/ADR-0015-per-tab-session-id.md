@@ -12,6 +12,7 @@ description: '탭(문서)마다 UUID v4 세션 ID를 sessionStorage에 두고, �
 **Status**: Proposed
 **Date**: 2026-11-30
 **Deciders**: System Architect (식별 전용·미전송·쿠키 유지는 사용자 결정 D3, 2026-11-30)
+**Superseded in part by**: ADR-0018. `experimental.session.endpoint`를 설정한 페이지에서는 이 ID가 탭 session의 이름으로 `mogu_tab` 쿠키, `x-mogu-tab` 헤더, `POST <endpoint>/__mogu/tabs/<ID>`에 실립니다. 그 밖의 페이지에서는 이 문서대로 식별 전용입니다.
 **Affected Stakeholders**: Frontend Engineer, Testing Specialist, v2 설계(D-6)
 **Links**: `workstreams/2026-11-30-session-storage/spec.md` F4·§7 L4·L6, `executions/phase1-analysis.md` §3.4
 
@@ -211,10 +212,11 @@ ADR-0014로 handler 상태가 탭 단위가 된다. 사용자 결정 D3(2026-11-
 
 ## Decision Log
 
-| Date       | Owner            | Action                                        | Result   |
-| ---------- | ---------------- | --------------------------------------------- | -------- |
-| 2026-11-30 | 사용자           | D3(식별 전용·미전송·쿠키 유지·최소 노출) 확정 | Decided  |
-| 2026-11-30 | System Architect | 초안 작성                                     | Proposed |
+| Date       | Owner            | Action                                                                                                         | Result             |
+| ---------- | ---------------- | -------------------------------------------------------------------------------------------------------------- | ------------------ |
+| 2026-11-30 | 사용자           | D3(식별 전용·미전송·쿠키 유지·최소 노출) 확정                                                                  | Decided            |
+| 2026-12-22 | 사용자           | ADR-0017 OQ1: 탭 ID를 session ID로 쓰기로 결정. `endpoint`를 설정한 페이지에서는 ID를 서버로 보낸다 (ADR-0018) | Superseded in part |
+| 2026-11-30 | System Architect | 초안 작성                                                                                                      | Proposed           |
 
 ---
 

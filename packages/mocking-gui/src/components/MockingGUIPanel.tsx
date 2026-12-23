@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { PropsWithChildren, useState } from 'react';
 
 import { X } from 'lucide-react';
+import { SessionLockContext } from '@components/common/sessionLockContext';
 import ApiSection from '@components/features/api-section';
 import ScenarioSection from '@components/features/scenario-section';
 import ScenarioDraftBar from '@components/features/scenario-section/ScenarioDraftBar';
@@ -18,9 +19,32 @@ import { usePanelStore } from '@store/usePanelStore';
 
 type MockingGUIPanelProps = {
   onClosePanel: () => void;
+  /** Session this page runs inside. Its requests are answered by the session, not by this panel. */
+  sessionId?: string | null;
+  /** `false` when the server does not know that session (deleted, or lost in a restart). */
+  sessionKnown?: boolean;
 };
 
-const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
+/**
+ * Inside a session the tab's own handler state answers nothing, so the tabs that
+ * edit it are locked rather than left to change values that have no effect.
+ */
+const SessionLock = ({ locked, children }: PropsWithChildren<{ locked: boolean }>) => (
+  <fieldset
+    disabled={locked}
+    className={locked ? 'contents opacity-60' : 'contents'}
+    data-session-locked={locked ? '' : undefined}
+  >
+    <SessionLockContext.Provider value={locked}>{children}</SessionLockContext.Provider>
+  </fieldset>
+);
+
+const MockingGUIPanel = ({
+  onClosePanel,
+  sessionId = null,
+  sessionKnown = true,
+}: MockingGUIPanelProps) => {
+  const isLocked = sessionId !== null;
   const [activeTab, setActiveTab] = useState<string>(PanelTab.API);
   const panelSize = usePanelStore(state => state.panelSize);
   const panelPosition = usePanelStore(state => state.panelPosition);
@@ -61,22 +85,49 @@ const MockingGUIPanel = ({ onClosePanel }: MockingGUIPanelProps) => {
             </Button>
           </div>
         </div>
+        {isLocked && (
+          <p
+            role="status"
+            className="mx-6 mb-2 shrink-0 rounded-md border bg-muted px-3 py-2 text-xs text-muted-foreground"
+          >
+            {sessionKnown ? (
+              <>
+                This page runs inside mock session <code>{sessionId}</code>. Its responses come from
+                that session, so the handler state shown here is not in use and cannot be edited.
+              </>
+            ) : (
+              <>
+                This page carries mock session <code>{sessionId}</code>, which the server does not
+                know (it was deleted, or the server restarted). Requests a handler matches get{' '}
+                <code>404 unknown_session</code>, and the handler state shown here is not in use.
+                Remove the <code>mogu_session</code> cookie or the <code>x-mogu-session</code>{' '}
+                header and reload to use this panel.
+              </>
+            )}
+          </p>
+        )}
         <CardContent className="flex-1 overflow-auto">
           <TabsContent value={PanelTab.API}>
-            <ApiSection />
+            <SessionLock locked={isLocked}>
+              <ApiSection />
+            </SessionLock>
           </TabsContent>
           <TabsContent value={PanelTab.SWAGGER}>
-            <SwaggerSection />
+            <SessionLock locked={isLocked}>
+              <SwaggerSection />
+            </SessionLock>
           </TabsContent>
           <TabsContent value={PanelTab.SCENARIO}>
-            <ScenarioSection />
+            <SessionLock locked={isLocked}>
+              <ScenarioSection />
+            </SessionLock>
           </TabsContent>
           <TabsContent value={PanelTab.SETTING}>
             <SettingSection />
           </TabsContent>
         </CardContent>
       </Tabs>
-      <ScenarioDraftBar onTabChange={handleTabChange} />
+      {!isLocked && <ScenarioDraftBar onTabChange={handleTabChange} />}
     </Card>
   );
 };

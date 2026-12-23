@@ -21,8 +21,10 @@ import { readStorageItem, resolveWebStorage, writeStorageItem } from './webStora
  * eventual, not immediate — read the ID with `getSessionId()` when it is
  * needed rather than caching it at boot.
  *
- * Identification only: the ID is not written to cookies, headers or requests,
- * and no entry point exports it. Inspect it in DevTools → Application →
+ * The ID names the tab's session on its app server when the page sets
+ * `experimental.session.endpoint` (ADR-0018): it then travels in the `mogu_tab`
+ * cookie, the `x-mogu-tab` header and the path of the tab's `POST`. Otherwise it stays in the
+ * tab. No entry point exports it. Inspect it in DevTools → Application →
  * Session Storage.
  */
 
@@ -51,6 +53,8 @@ export interface SessionIdentityDeps {
   storage: () => Storage | null;
   openChannel: OpenSessionChannel;
   createId: () => string;
+  /** Called when the ID is re-issued after a copy was detected. */
+  onChange?: (id: string) => void;
 }
 
 export interface SessionIdentity {
@@ -68,6 +72,7 @@ export const createSessionIdentity = ({
   storage,
   openChannel,
   createId: nextId,
+  onChange,
 }: SessionIdentityDeps): SessionIdentity => {
   // Memory only: tells this document's messages apart from a copy's.
   const instanceId = nextId();
@@ -100,7 +105,10 @@ export const createSessionIdentity = ({
       channel?.post({ kind: 'taken', sid, from: instanceId, to: data.from });
       return;
     }
-    if (data.to === instanceId) issue();
+    if (data.to === instanceId) {
+      issue();
+      if (sid !== null) onChange?.(sid);
+    }
   };
 
   const connect = (probe: boolean) => {
@@ -160,6 +168,7 @@ const openBroadcastChannel: OpenSessionChannel = onMessage => {
 };
 
 let identity: SessionIdentity | null = null;
+const idListeners = new Set<(id: string) => void>();
 
 /**
  * Starts this document's session identity, once.
@@ -177,6 +186,7 @@ export const ensureSessionIdentity = (): void => {
     storage: () => resolveWebStorage('sessionStorage'),
     openChannel: openBroadcastChannel,
     createId,
+    onChange: id => idListeners.forEach(listener => listener(id)),
   });
   identity = current;
   current.start();
@@ -189,3 +199,14 @@ export const ensureSessionIdentity = (): void => {
 
 /** This document's session ID; `null` on the server and before the boundary mounted. Internal. */
 export const getSessionId = (): string | null => identity?.getId() ?? null;
+
+/**
+ * Calls `listener` when this document's ID is re-issued (a duplicated tab finds
+ * out it shares its ID). Returns the unsubscribe function. Internal.
+ */
+export const subscribeSessionId = (listener: (id: string) => void): (() => void) => {
+  idListeners.add(listener);
+  return () => {
+    idListeners.delete(listener);
+  };
+};

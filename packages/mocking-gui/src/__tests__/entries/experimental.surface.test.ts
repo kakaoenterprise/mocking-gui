@@ -22,11 +22,19 @@ import * as experimental from '../../experimental';
  * - `isValidScenario` belongs to runtime scenario provisioning, not this entry.
  */
 const EXPECTED_RUNTIME_EXPORTS = [
+  'MockSessionError',
   'applyScenario',
+  'contextFromHeaders',
+  'createMockServer',
+  'createSession',
+  'currentMockingContext',
   'defineRegistry',
   'defineScenario',
   'extendScenario',
+  'installMockingServer',
+  'mountMockServer',
   'serializeScenario',
+  'withMockingContext',
 ] as const;
 
 describe('experimental entry surface', () => {
